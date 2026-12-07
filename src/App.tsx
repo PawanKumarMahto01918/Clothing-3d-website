@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
+  HERO_PRODUCTS,
   HOODIE_COLORWAYS,
   RAIL_ITEMS,
   buildUrbanxStudioBackground,
@@ -7,7 +10,15 @@ import {
   type HoodieNavCategory,
   type HoodieSize,
 } from "./config/hoodies";
+import type { CatalogProduct, StorefrontPageId } from "./config/catalog";
 import { WheelStepFilter } from "./utils/easing";
+import {
+  SILKY_EASE,
+  SNAPPY_SPRING,
+  SOFT_SPRING,
+  TACTILE_SPRING,
+  smoothScrollVertical,
+} from "./utils/motion";
 import { HoodieStage, type HoodieCameraPreset } from "./three/HoodieStage";
 import { UrbanxHeader } from "./components/UrbanxHeader";
 import { PurchaseColumn } from "./components/PurchaseColumn";
@@ -16,49 +27,107 @@ import {
   type ActiveOverlay,
   type CartItem,
 } from "./components/UrbanxOverlays";
+import { BrandStorefront } from "./components/BrandStorefront";
+import { ProductDetailModal } from "./components/ProductDetailModal";
+import {
+  AccountModalDrawer,
+  type AuthUser,
+  type PlacedOrder,
+} from "./components/AccountModalDrawer";
+import Text3DFlip from "./components/ui/text-3d-flip";
+
+const ORDERS_STORAGE_KEY = "pehnawa_orders_v1";
+const AUTH_SESSION_KEY = "pehnawa_auth_session_v1";
 
 const INITIAL_CART: CartItem[] = [
   {
-    key: "blood-orange::M",
+    key: "hero-hoodie::blood-orange::M",
     colorwayId: "blood-orange",
     name: "Blood Orange",
     shortTitle: "STREET HOODIE",
     size: "M",
-    price: 125.0,
+    price: 4999,
     qty: 1,
     swatchHex: "#ea5b12",
+    imageUrl: "/assets/hoodies/blood-orange.png",
+    departmentLabel: "Core Street",
   },
   {
-    key: "obsidian-black::L",
-    colorwayId: "obsidian-black",
+    key: "hero-jacket::obsidian-black::L",
+    colorwayId: "hero-jacket::obsidian-black",
     name: "Obsidian Black",
-    shortTitle: "SHADOW HOODIE",
+    shortTitle: "BOMBER JACKET",
     size: "L",
-    price: 135.0,
+    price: 6499,
     qty: 1,
     swatchHex: "#121317",
+    departmentLabel: "Atelier Outerwear",
   },
 ];
 
 export default function App() {
+  const scrollRootRef = useRef<HTMLDivElement | null>(null);
   const stageShellRef = useRef<HTMLElement | null>(null);
+  const storefrontRef = useRef<HTMLDivElement | null>(null);
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const hoodieStageRef = useRef<HoodieStage | null>(null);
   const wheelFilterRef = useRef<WheelStepFilter>(new WheelStepFilter());
+  const heroHandoffLockRef = useRef(false);
 
-  const [activeIndex, setActiveIndex] = useState(0);
-  const activeIndexRef = useRef(0);
-  activeIndexRef.current = activeIndex;
+  const [activeProductIndex, setActiveProductIndex] = useState(0);
+  const activeProductIndexRef = useRef(0);
+  activeProductIndexRef.current = activeProductIndex;
+
+  const [activeColorIndex, setActiveColorIndex] = useState(
+    HERO_PRODUCTS[0].defaultColorIndex
+  );
+  const activeColorIndexRef = useRef(HERO_PRODUCTS[0].defaultColorIndex);
+  activeColorIndexRef.current = activeColorIndex;
 
   const [activeCategory, setActiveCategory] = useState<HoodieNavCategory>("Men");
+  const [activeStorefrontPage, setActiveStorefrontPage] =
+    useState<StorefrontPageId>("overview");
   const [selectedSize, setSelectedSize] = useState<HoodieSize>("M");
   const [wishlistIds, setWishlistIds] = useState<string[]>([]);
   const [cart, setCart] = useState<CartItem[]>(INITIAL_CART);
+  const [orders, setOrders] = useState<PlacedOrder[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(ORDERS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Fallback to empty order list
+    }
+    return [];
+  });
+  const [loggedInUser, setLoggedInUser] = useState<AuthUser | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(AUTH_SESSION_KEY);
+      if (raw) {
+        return JSON.parse(raw) as AuthUser;
+      }
+    } catch {
+      // Fallback to logged out
+    }
+    return null;
+  });
   const [justAdded, setJustAdded] = useState(false);
+
+  const [cartPulseKey, setCartPulseKey] = useState(0);
 
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
   const activeOverlayRef = useRef<ActiveOverlay>(null);
   activeOverlayRef.current = activeOverlay;
+
+  const [inspectedProduct, setInspectedProduct] =
+    useState<CatalogProduct | null>(null);
+  const [inspectedCardSlotId, setInspectedCardSlotId] = useState<
+    string | undefined
+  >(undefined);
+  const inspectedProductRef = useRef<CatalogProduct | null>(null);
+  inspectedProductRef.current = inspectedProduct;
 
   const [lookbookOpen, setLookbookOpen] = useState(false);
   const [activeCameraPreset, setActiveCameraPreset] =
@@ -79,13 +148,29 @@ export default function App() {
         map[`${cw.id}-back`] = cw.backImageUrl;
       }
     }
+    for (const prod of HERO_PRODUCTS) {
+      if (prod.useNativeColorTextures) {
+        map[prod.id] =
+          HOODIE_COLORWAYS[prod.defaultColorIndex]?.imageUrl ||
+          HOODIE_COLORWAYS[0].imageUrl;
+      } else if (prod.baseCutoutUrl) {
+        map[prod.id] = prod.baseCutoutUrl;
+      }
+    }
     return map;
   });
+  const thumbnailsRef = useRef(thumbnails);
+  thumbnailsRef.current = thumbnails;
+
   const [liveStatus, setLiveStatus] = useState("");
   const [socialToast, setSocialToast] = useState<string | null>(null);
 
-  const activeColorway = HOODIE_COLORWAYS[activeIndex] ?? HOODIE_COLORWAYS[0];
+  const activeProduct =
+    HERO_PRODUCTS[activeProductIndex] ?? HERO_PRODUCTS[0];
+  const activeColorway =
+    HOODIE_COLORWAYS[activeColorIndex] ?? HOODIE_COLORWAYS[0];
   const cartCount = cart.reduce((sum, item) => sum + item.qty, 0);
+  const isLastHeroDrop = activeProductIndex >= RAIL_ITEMS.length - 1;
 
   // Direct DOM studio background gradient update (zero React re-renders during 60fps blend)
   const applyStudioBackdrop = useCallback(
@@ -138,7 +223,7 @@ export default function App() {
 
     const stage = new HoodieStage(mountEl, reducedMotion, {
       onReady: (thumbs) => {
-        setThumbnails(thumbs);
+        setThumbnails((prev) => ({ ...prev, ...thumbs }));
       },
       onBackgroundBlend: (topRgb, glowRgb, bottomRgb) => {
         applyStudioBackdrop(topRgb, glowRgb, bottomRgb);
@@ -168,42 +253,164 @@ export default function App() {
     hoodieStageRef.current?.applyCustomization(customization);
   }, [customization]);
 
-  const handleSelectColorway = useCallback((nextIdx: number) => {
-    const len = HOODIE_COLORWAYS.length;
-    const target = ((nextIdx % len) + len) % len;
-    const prev = activeIndexRef.current;
-    if (target === prev) return;
-    const dir: 1 | -1 = target > prev ? 1 : -1;
-    setActiveIndex(target);
-    hoodieStageRef.current?.setColorway(target, dir);
-    setLiveStatus(`Selected ${HOODIE_COLORWAYS[target].name} hoodie.`);
+  // Framer Motion smooth vertical scroll into Storefront
+  const scrollToStorefront = useCallback((page?: StorefrontPageId) => {
+    if (page) {
+      setActiveStorefrontPage(page);
+    }
+    const target = storefrontRef.current;
+    const root = scrollRootRef.current;
+    if (!target) return;
+
+    if (window.innerWidth < 640) {
+      const targetTop = target.getBoundingClientRect().top + window.scrollY;
+      smoothScrollVertical(window, targetTop, 0.78);
+    } else if (root) {
+      smoothScrollVertical(root, target.offsetTop, 0.78);
+    }
   }, []);
 
-  const handleStepDrop = useCallback((dir: -1 | 1) => {
-    const len = RAIL_ITEMS.length;
-    const curr = activeIndexRef.current % len;
-    const next = (curr + dir + len) % len;
-    setActiveIndex(next);
-    hoodieStageRef.current?.setColorway(next, dir);
-    setLiveStatus(`Switched to ${HOODIE_COLORWAYS[next].name} hoodie.`);
+  // Framer Motion smooth vertical scroll back to 3D Hero
+  const scrollToHero = useCallback(() => {
+    const root = scrollRootRef.current;
+    if (window.innerWidth < 640) {
+      smoothScrollVertical(window, 0, 0.78);
+    } else if (root) {
+      smoothScrollVertical(root, 0, 0.78);
+    }
   }, []);
 
-  // Wheel scroll & ArrowLeft/ArrowRight switching
+  // Switch between the 5 distinct 3D Hero products
+  const handleSelectProduct = useCallback(
+    (nextProdIdx: number, explicitDir?: 1 | -1) => {
+      const len = HERO_PRODUCTS.length;
+      const target = ((nextProdIdx % len) + len) % len;
+      const prev = activeProductIndexRef.current;
+      const prod = HERO_PRODUCTS[target];
+      const nextColor = prod.defaultColorIndex;
+      const dir: 1 | -1 = explicitDir ?? (target >= prev ? 1 : -1);
+
+      setActiveProductIndex(target);
+      setActiveColorIndex(nextColor);
+      hoodieStageRef.current?.setProductAndColor(target, nextColor, dir);
+      setLiveStatus(
+        `Switched to ${prod.shortTitle} in ${HOODIE_COLORWAYS[nextColor].name}.`
+      );
+
+      if ((scrollRootRef.current?.scrollTop ?? 0) > 24) {
+        scrollToHero();
+      }
+    },
+    [scrollToHero]
+  );
+
+  // Recolor the CURRENTLY ACTIVE 3D Hero product to the chosen right-side swatch
+  const handleSelectColorway = useCallback(
+    (nextColorIdx: number) => {
+      const len = HOODIE_COLORWAYS.length;
+      const targetColor = ((nextColorIdx % len) + len) % len;
+      const prevColor = activeColorIndexRef.current;
+      const currProdIdx = activeProductIndexRef.current;
+      if (targetColor !== prevColor) {
+        const dir: 1 | -1 = targetColor > prevColor ? 1 : -1;
+        setActiveColorIndex(targetColor);
+        hoodieStageRef.current?.setProductAndColor(
+          currProdIdx,
+          targetColor,
+          dir
+        );
+        setLiveStatus(
+          `Recolored ${HERO_PRODUCTS[currProdIdx].shortTitle} to ${HOODIE_COLORWAYS[targetColor].name}.`
+        );
+      }
+      if ((scrollRootRef.current?.scrollTop ?? 0) > 24) {
+        scrollToHero();
+      }
+    },
+    [scrollToHero]
+  );
+
+  const handleStepDrop = useCallback(
+    (dir: -1 | 1) => {
+      const len = HERO_PRODUCTS.length;
+      const next = (activeProductIndexRef.current + dir + len) % len;
+      handleSelectProduct(next, dir);
+    },
+    [handleSelectProduct]
+  );
+
+  // Scroll progression: step through all 5 distinct 3D hero items (01 -> 05),
+  // then smoothly glide down into the Light Clothing Brand Storefront via Framer Motion!
   useEffect(() => {
-    const shell = stageShellRef.current;
-    if (!shell) return;
+    const root = scrollRootRef.current;
+    if (!root) return;
 
     const onWheel = (e: WheelEvent) => {
-      if (window.innerWidth < 640 || activeOverlayRef.current !== null) return;
-      e.preventDefault();
-      const step = wheelFilterRef.current.feed(e);
-      if (step !== 0) {
-        handleStepDrop(step);
+      if (
+        window.innerWidth < 640 ||
+        activeOverlayRef.current !== null ||
+        inspectedProductRef.current !== null
+      ) {
+        return;
+      }
+
+      const scrollTop = root.scrollTop;
+      const isInHero = scrollTop <= 16;
+
+      if (!isInHero) {
+        return;
+      }
+
+      const dominantDelta =
+        Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (Math.abs(dominantDelta) < 0.5) return;
+
+      const scrollingDown = dominantDelta > 0;
+      const currIdx = activeProductIndexRef.current;
+      const lastRailIdx = RAIL_ITEMS.length - 1;
+
+      if (heroHandoffLockRef.current) {
+        e.preventDefault();
+        return;
+      }
+
+      if (scrollingDown) {
+        if (currIdx < lastRailIdx) {
+          e.preventDefault();
+          const step = wheelFilterRef.current.feed(e);
+          if (step > 0) {
+            const nextIdx = Math.min(lastRailIdx, currIdx + 1);
+            handleSelectProduct(nextIdx, 1);
+          }
+        } else {
+          e.preventDefault();
+          const step = wheelFilterRef.current.feed(e);
+          if (step > 0) {
+            heroHandoffLockRef.current = true;
+            scrollToStorefront();
+            window.setTimeout(() => {
+              heroHandoffLockRef.current = false;
+            }, 680);
+          }
+        }
+      } else {
+        if (currIdx > 0) {
+          e.preventDefault();
+          const step = wheelFilterRef.current.feed(e);
+          if (step < 0) {
+            const prevIdx = Math.max(0, currIdx - 1);
+            handleSelectProduct(prevIdx, -1);
+          }
+        }
       }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (inspectedProductRef.current !== null) {
+          setInspectedProduct(null);
+          return;
+        }
         if (activeOverlayRef.current !== null) {
           setActiveOverlay(null);
           return;
@@ -215,49 +422,96 @@ export default function App() {
           return;
         }
       }
-      if (activeOverlayRef.current !== null) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+      if (
+        activeOverlayRef.current !== null ||
+        inspectedProductRef.current !== null
+      ) {
         return;
       }
-      if (e.key === "ArrowRight") {
-        e.preventDefault();
-        handleStepDrop(1);
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        handleStepDrop(-1);
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT")
+      ) {
+        return;
+      }
+      if (root.scrollTop <= 16) {
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          handleStepDrop(1);
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          handleStepDrop(-1);
+        }
       }
     };
 
-    shell.addEventListener("wheel", onWheel, { passive: false });
+    root.addEventListener("wheel", onWheel, { passive: false });
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      shell.removeEventListener("wheel", onWheel);
+      root.removeEventListener("wheel", onWheel);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [handleStepDrop, lookbookOpen]);
+  }, [handleSelectProduct, handleStepDrop, lookbookOpen, scrollToStorefront]);
 
   const handleSelectCategory = useCallback(
     (cat: HoodieNavCategory) => {
       setActiveCategory(cat);
       if (cat === "Customise") {
         setActiveOverlay("customise");
+        scrollToHero();
+      } else if (cat === "Men") {
+        scrollToStorefront("men");
       } else if (cat === "Women") {
-        handleSelectColorway(2);
-      } else if (cat === "Oversized") {
-        handleSelectColorway(1);
+        scrollToStorefront("women");
+      } else if (cat === "Kids") {
+        scrollToStorefront("boys");
       } else if (cat === "Collections") {
-        handleSelectColorway(3);
-      } else {
-        handleSelectColorway(0);
+        scrollToStorefront("overview");
       }
     },
-    [handleSelectColorway]
+    [scrollToHero, scrollToStorefront]
+  );
+
+  const handleSelectStorefrontPage = useCallback(
+    (page: StorefrontPageId) => {
+      setActiveStorefrontPage(page);
+      if (page === "men") setActiveCategory("Men");
+      else if (page === "women") setActiveCategory("Women");
+      else if (page === "boys" || page === "girls" || page === "toddlers") {
+        setActiveCategory("Kids");
+      } else {
+        setActiveCategory("Collections");
+      }
+      const target = storefrontRef.current;
+      const root = scrollRootRef.current;
+      if (!target) return;
+      if (window.innerWidth < 640) {
+        smoothScrollVertical(
+          window,
+          target.getBoundingClientRect().top + window.scrollY,
+          0.62
+        );
+      } else if (root) {
+        smoothScrollVertical(root, target.offsetTop, 0.62);
+      }
+    },
+    []
   );
 
   const handleAddToCart = useCallback(() => {
-    const cw = HOODIE_COLORWAYS[activeIndexRef.current];
-    const key = `${cw.id}::${selectedSize}`;
+    const prod = HERO_PRODUCTS[activeProductIndexRef.current];
+    const cw = HOODIE_COLORWAYS[activeColorIndexRef.current];
+    const thumbs = thumbnailsRef.current;
+
+    const tintedImg =
+      thumbs[`${prod.id}::${cw.id}`] ||
+      (prod.useNativeColorTextures ? thumbs[cw.id] : thumbs[prod.id]) ||
+      cw.imageUrl;
+
+    const key = `${prod.id}::${cw.id}::${selectedSize}`;
     setCart((prev) => {
       const existing = prev.find((i) => i.key === key);
       if (existing) {
@@ -267,23 +521,77 @@ export default function App() {
         ...prev,
         {
           key,
-          colorwayId: cw.id,
+          colorwayId: `${prod.id}::${cw.id}`,
           name: cw.name,
-          shortTitle: cw.shortTitle,
+          shortTitle: prod.shortTitle,
           size: selectedSize,
-          price: cw.price,
+          price: prod.price,
           qty: 1,
           swatchHex: cw.swatchHex,
+          imageUrl: tintedImg,
+          departmentLabel: prod.departmentLabel,
         },
       ];
     });
+    setCartPulseKey((k) => k + 1);
     setJustAdded(true);
-    setLiveStatus(`Added ${cw.name} size ${selectedSize} to your bag.`);
+    setLiveStatus(
+      `Added ${prod.shortTitle} (${cw.name}, size ${selectedSize}) to your bag.`
+    );
     window.setTimeout(() => setJustAdded(false), 1200);
   }, [selectedSize]);
 
-  const handleToggleWishlist = useCallback(() => {
-    const id = HOODIE_COLORWAYS[activeIndexRef.current].id;
+  const handleAddCatalogProductToCart = useCallback(
+    (
+      product: CatalogProduct,
+      size: string,
+      colorName: string,
+      swatchHex: string,
+      previewImageUrl?: string
+    ) => {
+      const key = `${product.id}::${colorName}::${size}`;
+      const resolvedImageUrl = previewImageUrl || product.imageUrl;
+      setCart((prev) => {
+        const existing = prev.find((i) => i.key === key);
+        if (existing) {
+          return prev.map((i) =>
+            i.key === key
+              ? { ...i, qty: i.qty + 1, imageUrl: resolvedImageUrl }
+              : i
+          );
+        }
+        return [
+          ...prev,
+          {
+            key,
+            colorwayId: product.id,
+            name: colorName,
+            shortTitle: product.name,
+            size,
+            price: product.price,
+            qty: 1,
+            swatchHex,
+            imageUrl: resolvedImageUrl,
+            departmentLabel: product.departmentLabel,
+          },
+        ];
+      });
+      setCartPulseKey((k) => k + 1);
+      setLiveStatus(`Added ${product.name} (${size}) to your bag.`);
+      setSocialToast(`Added to Bag — ${product.name} (${size})`);
+      window.setTimeout(() => setSocialToast(null), 2000);
+    },
+    []
+  );
+
+  const handleToggleHeroWishlist = useCallback(() => {
+    const id = HERO_PRODUCTS[activeProductIndexRef.current].id;
+    setWishlistIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }, []);
+
+  const handleToggleProductWishlist = useCallback((id: string) => {
     setWishlistIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
@@ -303,6 +611,32 @@ export default function App() {
     setCart((prev) => prev.filter((item) => item.key !== key));
   }, []);
 
+  const handlePlaceOrder = useCallback(
+    (orderRef: string, items: CartItem[], total: number) => {
+      const placed: PlacedOrder = {
+        id: orderRef,
+        placedAt: new Date().toLocaleDateString("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        }),
+        status: "Confirmed · Express Dispatch",
+        total,
+        items,
+      };
+      setOrders((prev) => {
+        const next = [placed, ...prev];
+        try {
+          window.localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    []
+  );
+
   const handleOpenLookbook = useCallback(() => {
     setLookbookOpen(true);
     setActiveCameraPreset("spin");
@@ -315,364 +649,605 @@ export default function App() {
   }, []);
 
   const handleSocialClick = useCallback((label: string) => {
-    setSocialToast(`URBANX ${label} — @urbanx.atelier`);
+    setSocialToast(`PEHNAWA COLLECTIONS ${label} — @pehnawacollections`);
     window.setTimeout(() => setSocialToast(null), 2200);
   }, []);
 
-  const headlineParts = activeColorway.shortTitle.split(" ");
+  const headlineParts = activeProduct.shortTitle.split(" ");
   const headlineLine1 = headlineParts[0] || "STREET";
   const headlineLine2 = headlineParts.slice(1).join(" ") || "HOODIE";
 
   return (
-    <main
-      ref={stageShellRef}
-      className="urbanx-stage flex flex-col justify-between"
-      style={{
-        backgroundImage: buildUrbanxStudioBackground(
-          activeColorway.bgTopRgb,
-          activeColorway.bgGlowRgb,
-          activeColorway.bgBottomRgb
-        ),
-      }}
-    >
-      {/* Layer 1: Architectural background studio watermark & warm upper-right light slash matching reference */}
-      <div className="studio-beam" aria-hidden="true">
-        <svg
-          viewBox="0 0 1440 900"
-          preserveAspectRatio="xMidYMid slice"
-          className="h-full w-full"
-        >
-          {/* Giant translucent dark B / X watermark lower-left behind floating hoodie */}
-          <text
-            x="175"
-            y="865"
-            fill="#ffffff"
-            fillOpacity="0.042"
-            fontFamily="Russo One, sans-serif"
-            fontSize="560"
-            letterSpacing="-14"
-          >
-            BX
-          </text>
-          {/* Warm soft geometric diagonal studio light slash behind upper-right shoulder */}
-          <path
-            d="M720 190 L985 190 L1185 590 L940 590 Z"
-            fill="#ffffff"
-            fillOpacity="0.068"
-          />
-        </svg>
-      </div>
-
-      {/* Layer 3: Top Navigation Header */}
-      <UrbanxHeader
-        activeCategory={activeCategory}
-        cartCount={cartCount}
-        onSelectCategory={handleSelectCategory}
-        onOpenSearch={() => setActiveOverlay("search")}
-        onOpenAccount={() => setActiveOverlay("account")}
-        onOpenCart={() => setActiveOverlay("cart")}
-      />
-
-      {/* Layer 2: Full-Viewport Interactive 3D Depth-Relief Hoodie WebGL Canvas */}
-      <div
-        ref={canvasMountRef}
-        className="urbanx-webgl-mount"
-        aria-label={`Interactive 3D view of URBANX ${activeColorway.name} ${activeColorway.shortTitle}. Drag to tilt and inspect.`}
-      />
-
-      {/* Main 3-Zone Editorial Hero Grid (100% proportional across >= 640px viewports!) */}
-      <div
-        className="pointer-events-none relative z-[6] flex flex-1 flex-col justify-between sm:flex-row sm:items-stretch"
-        style={{
-          paddingLeft: "calc(44px * var(--s))",
-          paddingRight: "calc(44px * var(--s))",
-          paddingTop: "calc(16px * var(--s))",
-          paddingBottom: "calc(28px * var(--s))",
-        }}
+    <MotionConfig reducedMotion="user" transition={{ ease: SILKY_EASE }}>
+      <motion.div
+        layoutScroll
+        ref={scrollRootRef}
+        className="urbanx-scroll-root"
       >
-        {/* LEFT COLUMN: 01–04 Rail + Monumental Vertical HOODIES + Editorial Headline & Lookbook */}
-        <div
-          className="relative flex flex-col justify-between sm:flex-row sm:items-stretch"
-          style={{ gap: "calc(22px * var(--s))" }}
+        {/* ================================================================ */}
+        {/* HERO SECTION: 5 DISTINCT 3D GARMENTS WITH LIVE SWATCH RECOLORING */}
+        {/* ================================================================ */}
+        <main
+          ref={stageShellRef}
+          className="urbanx-stage flex flex-col justify-between"
+          style={{
+            backgroundImage: buildUrbanxStudioBackground(
+              activeColorway.bgTopRgb,
+              activeColorway.bgGlowRgb,
+              activeColorway.bgBottomRgb
+            ),
+          }}
         >
-          {/* Sub-column A: 01–04 Drop Thumbnails + STREET STYLE FOREVER */}
+          {/* Layer 1: Architectural background studio watermark & warm upper-right light slash */}
+          <div className="studio-beam" aria-hidden="true">
+            <svg
+              viewBox="0 0 1440 900"
+              preserveAspectRatio="xMidYMid slice"
+              className="h-full w-full"
+            >
+              <text
+                x="175"
+                y="865"
+                fill="#ffffff"
+                fillOpacity="0.042"
+                fontFamily="Russo One, sans-serif"
+                fontSize="560"
+                letterSpacing="-14"
+              >
+                PC
+              </text>
+              <path
+                d="M720 190 L985 190 L1185 590 L940 590 Z"
+                fill="#ffffff"
+                fillOpacity="0.068"
+              />
+            </svg>
+          </div>
+
+          {/* Layer 3: Top Navigation Header */}
+          <UrbanxHeader
+            activeCategory={activeCategory}
+            cartCount={cartCount}
+            cartPulseKey={cartPulseKey}
+            loggedInUserName={loggedInUser?.name ?? null}
+            onLogoClick={scrollToHero}
+            onSelectCategory={handleSelectCategory}
+            onOpenSearch={() => setActiveOverlay("search")}
+            onOpenAccount={() => setActiveOverlay("account")}
+            onOpenCart={() => setActiveOverlay("cart")}
+          />
+
+          {/* Layer 2: Full-Viewport Interactive 3D Garment WebGL Canvas */}
           <div
-            className="pointer-events-auto flex flex-row items-center justify-between sm:flex-col sm:items-start sm:justify-between"
+            ref={canvasMountRef}
+            className="urbanx-webgl-mount"
+            aria-label={`Interactive 3D view of PEHNAWA COLLECTIONS ${activeColorway.name} ${activeProduct.shortTitle}. Drag to tilt and inspect.`}
+          />
+
+          {/* Main 3-Zone Editorial Hero Grid */}
+          <div
+            className="pointer-events-none relative z-[6] flex flex-1 flex-col justify-between sm:flex-row sm:items-stretch"
             style={{
-              paddingTop: "calc(30px * var(--s))",
-              paddingBottom: "calc(56px * var(--s))",
+              paddingLeft: "calc(44px * var(--s))",
+              paddingRight: "calc(44px * var(--s))",
+              paddingTop: "calc(16px * var(--s))",
+              paddingBottom: "calc(28px * var(--s))",
             }}
           >
+            {/* LEFT COLUMN: 01–05 Product Rail + Monumental Vertical Word + Editorial Headline */}
             <div
-              className="flex flex-row sm:flex-col"
-              style={{ gap: "calc(14px * var(--s))" }}
+              className="relative flex flex-col justify-between sm:flex-row sm:items-stretch"
+              style={{ gap: "calc(22px * var(--s))" }}
             >
-              {RAIL_ITEMS.map((item, idx) => {
-                const isActive = activeIndex === idx;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleSelectColorway(idx)}
-                    aria-label={`Select drop ${item.indexLabel}: ${item.name}`}
-                    className="ux-focus group flex cursor-pointer flex-col items-start bg-transparent text-left"
-                    style={{ gap: "calc(5px * var(--s))" }}
+              {/* Sub-column A: 01–05 Distinct Product Thumbnails + STREET STYLE FOREVER */}
+              <motion.div
+                initial={{ opacity: 0, x: -16 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.56, ease: SILKY_EASE }}
+                className="pointer-events-auto flex flex-row items-center justify-between sm:flex-col sm:items-start sm:justify-between"
+                style={{
+                  paddingTop: "calc(18px * var(--s))",
+                  paddingBottom: "calc(46px * var(--s))",
+                }}
+              >
+                <div
+                  className="flex flex-row sm:flex-col"
+                  style={{ gap: "calc(10px * var(--s))" }}
+                >
+                  {RAIL_ITEMS.map((item, idx) => {
+                    const isActive = activeProductIndex === idx;
+                    return (
+                      <motion.button
+                        key={item.id}
+                        type="button"
+                        whileHover={{ x: 2, scale: 1.03 }}
+                        whileTap={{ scale: 0.94 }}
+                        transition={TACTILE_SPRING}
+                        onClick={() => handleSelectProduct(idx)}
+                        aria-label={`Select item ${item.indexLabel}: ${item.shortTitle}`}
+                        className="ux-focus group flex cursor-pointer flex-col items-start bg-transparent text-left"
+                        style={{ gap: "calc(4px * var(--s))" }}
+                      >
+                        <span
+                          className={`tabular-nums font-semibold tracking-[0.06em] transition-colors ${
+                            isActive
+                              ? "text-white"
+                              : "text-white/55 group-hover:text-white/85"
+                          }`}
+                          style={{ fontSize: "calc(10.5px * var(--s))" }}
+                        >
+                          {item.indexLabel}
+                        </span>
+                        <span
+                          className={`relative flex items-center justify-center overflow-hidden bg-[#1b1c22]/88 transition-opacity ${
+                            isActive
+                              ? "opacity-100"
+                              : "border border-white/15 opacity-82 group-hover:border-white/40 group-hover:opacity-100"
+                          }`}
+                          style={{
+                            width: "calc(54px * var(--s))",
+                            height: "calc(54px * var(--s))",
+                            borderRadius: "calc(9px * var(--s))",
+                            padding: "calc(4px * var(--s))",
+                          }}
+                        >
+                          {isActive && (
+                            <motion.span
+                              layoutId="hero-rail-active"
+                              transition={SNAPPY_SPRING}
+                              className="pointer-events-none absolute inset-0 ring-[1.6px] ring-inset ring-[#ff914d] shadow-[inset_0_0_16px_rgba(240,95,22,0.45)]"
+                              style={{ borderRadius: "calc(9px * var(--s))" }}
+                            />
+                          )}
+                          {thumbnails[item.id] && (
+                            <img
+                              src={thumbnails[item.id]}
+                              alt={item.shortTitle}
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-contain"
+                            />
+                          )}
+                        </span>
+                      </motion.button>
+                    );
+                  })}
+                </div>
+
+                {/* STREET STYLE FOREVER + fine hairline */}
+                <div
+                  className="hidden select-none sm:flex sm:flex-col"
+                  style={{ gap: "calc(10px * var(--s))" }}
+                >
+                  <div
+                    className="font-medium leading-[1.35] tracking-[0.12em] text-white/55"
+                    style={{ fontSize: "calc(10.5px * var(--s))" }}
                   >
-                    <span
-                      className={`tabular-nums font-semibold tracking-[0.06em] transition-colors ${
-                        isActive ? "text-white" : "text-white/55 group-hover:text-white/85"
-                      }`}
-                      style={{ fontSize: "calc(11px * var(--s))" }}
-                    >
-                      {item.indexLabel}
-                    </span>
-                    <span
-                      className={`flex items-center justify-center overflow-hidden bg-[#1b1c22]/88 transition-all ${
-                        isActive
-                          ? "ring-[1.5px] ring-[#ff914d] shadow-[0_0_20px_rgba(240,95,22,0.5)]"
-                          : "border border-white/15 opacity-82 group-hover:border-white/40 group-hover:opacity-100"
-                      }`}
+                    STREET
+                    <br />
+                    STYLE
+                    <br />
+                    FOREVER
+                  </div>
+                  <div
+                    className="h-[1px] bg-white/25"
+                    style={{ width: "calc(28px * var(--s))" }}
+                    aria-hidden="true"
+                  />
+                </div>
+              </motion.div>
+
+              {/* Bottom-left horizontal Social Icons */}
+              <div
+                className="pointer-events-auto hidden items-center sm:absolute sm:bottom-0 sm:left-0 sm:flex"
+                style={{ gap: "calc(12px * var(--s))" }}
+              >
+                {[
+                  {
+                    name: "Instagram",
+                    path: "M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4zm5 5.5A3.5 3.5 0 1 0 15.5 12 3.5 3.5 0 0 0 12 8.5zm5.2-2.2a.9.9 0 1 0 .9.9.9.9 0 0 0-.9-.9z",
+                  },
+                  {
+                    name: "Behance",
+                    path: "M3 7h5.5a2.5 2.5 0 0 1 0 5H3V7zm0 5h6a2.5 2.5 0 0 1 0 5H3v-5zm11-4h6M14 14.5c0-2 1.5-3.5 3.5-3.5s3.5 1.5 3.5 3.5h-7c0 2 1.5 3 3.5 3 1.4 0 2.5-.6 3-1.5",
+                  },
+                  {
+                    name: "YouTube",
+                    path: "M21.5 8.2a2.7 2.7 0 0 0-1.9-1.9C17.9 5.8 12 5.8 12 5.8s-5.9 0-7.6.5a2.7 2.7 0 0 0-1.9 1.9C2 9.9 2 12 2 12s0 2.1.5 3.8a2.7 2.7 0 0 0 1.9 1.9c1.7.5 7.6.5 7.6.5s5.9 0 7.6-.5a2.7 2.7 0 0 0 1.9-1.9c.5-1.7.5-3.8.5-3.8s0-2.1-.5-3.8zM10 15V9l5 3-5 3z",
+                  },
+                ].map((soc) => (
+                  <motion.button
+                    key={soc.name}
+                    type="button"
+                    aria-label={soc.name}
+                    whileHover={{ scale: 1.12, y: -2 }}
+                    whileTap={{ scale: 0.92 }}
+                    transition={TACTILE_SPRING}
+                    onClick={() => handleSocialClick(soc.name)}
+                    className="ux-focus flex cursor-pointer items-center justify-center rounded-full border border-white/18 bg-white/[0.06] text-white/75 transition-colors hover:border-white/50 hover:text-white"
+                    style={{
+                      width: "calc(32px * var(--s))",
+                      height: "calc(32px * var(--s))",
+                    }}
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
                       style={{
-                        width: "calc(62px * var(--s))",
-                        height: "calc(62px * var(--s))",
-                        borderRadius: "calc(10px * var(--s))",
-                        padding: "calc(5px * var(--s))",
+                        width: "calc(13px * var(--s))",
+                        height: "calc(13px * var(--s))",
+                      }}
+                      aria-hidden="true"
+                    >
+                      <path d={soc.path} />
+                    </svg>
+                  </motion.button>
+                ))}
+              </div>
+
+              {/* Sub-column B: Monumental Vertical White Garment Category Typography with MagicUI Text3DFlip */}
+              <div
+                className="relative hidden shrink-0 select-none sm:block"
+                style={{
+                  width: "calc(96px * var(--s))",
+                  minHeight: "calc(460px * var(--s))",
+                }}
+              >
+                <div
+                  className="pointer-events-auto cursor-pointer"
+                  style={{
+                    position: "absolute",
+                    top: "calc(22px * var(--s))",
+                    left: "calc(92px * var(--s))",
+                    transformOrigin: "top left",
+                    transform: "rotate(90deg)",
+                    perspective: "900px",
+                  }}
+                >
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={activeProduct.verticalWord}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.25, ease: SILKY_EASE }}
+                    >
+                      <Text3DFlip
+                        as="div"
+                        className="font-display flex-nowrap whitespace-nowrap leading-[0.82] tracking-[0.04em] drop-shadow-[0_14px_34px_rgba(0,0,0,0.28)]"
+                        textClassName="text-white"
+                        flipTextClassName="text-[#ffd4b8]"
+                        rotateDirection="top"
+                        staggerDuration={0.03}
+                        staggerFrom="first"
+                        transition={{
+                          type: "spring",
+                          damping: 25,
+                          stiffness: 160,
+                        }}
+                        triggerOnMount
+                        style={{ fontSize: "calc(114px * var(--s))" }}
+                      >
+                        {activeProduct.verticalWord}
+                      </Text3DFlip>
+                    </motion.div>
+                  </AnimatePresence>
+                </div>
+              </div>
+
+              {/* Sub-column C: Editorial Headline, Copy, and Watch Lookbook CTA */}
+              <div
+                className="pointer-events-auto flex flex-col justify-start"
+                style={{
+                  paddingTop: "calc(82px * var(--s))",
+                  paddingLeft: "calc(14px * var(--s))",
+                }}
+              >
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={activeProduct.id}
+                    initial={{ opacity: 0, y: 14 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -12 }}
+                    transition={{ duration: 0.34, ease: SILKY_EASE }}
+                  >
+                    <div
+                      className="font-semibold tracking-[0.28em] text-white/85"
+                      style={{ fontSize: "calc(11.5px * var(--s))" }}
+                    >
+                      {activeProduct.collectionTag}
+                    </div>
+                    <h1
+                      className="font-display m-0 font-normal leading-[1.0] tracking-[0.02em] text-white"
+                      style={{
+                        fontSize: "calc(54px * var(--s))",
+                        marginTop: "calc(12px * var(--s))",
                       }}
                     >
-                      {thumbnails[item.id] && (
-                        <img
-                          src={thumbnails[item.id]}
-                          alt={item.name}
-                          className="h-full w-full object-contain"
-                        />
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
+                      <span className="block">{headlineLine1}</span>
+                      <span className="block">{headlineLine2}</span>
+                    </h1>
+                    <p
+                      className="m-0 leading-[1.58] text-white/78"
+                      style={{
+                        fontSize: "calc(13.5px * var(--s))",
+                        marginTop: "calc(16px * var(--s))",
+                        maxWidth: "calc(262px * var(--s))",
+                      }}
+                    >
+                      {activeProduct.description}
+                    </p>
+                  </motion.div>
+                </AnimatePresence>
+
+                {/* Watch Lookbook Glowing Play Button */}
+                <motion.button
+                  type="button"
+                  whileHover={{ x: 3 }}
+                  whileTap={{ scale: 0.96 }}
+                  transition={TACTILE_SPRING}
+                  onClick={handleOpenLookbook}
+                  className="ux-focus group inline-flex w-fit cursor-pointer items-center bg-transparent text-left"
+                  style={{
+                    marginTop: "calc(30px * var(--s))",
+                    gap: "calc(16px * var(--s))",
+                  }}
+                >
+                  <motion.span
+                    whileHover={{ scale: 1.07 }}
+                    transition={TACTILE_SPRING}
+                    className="flex items-center justify-center rounded-full border-2 bg-black/40 text-white"
+                    style={{
+                      width: "calc(58px * var(--s))",
+                      height: "calc(58px * var(--s))",
+                      borderColor: activeColorway.accentHex,
+                      boxShadow: `0 0 28px ${activeColorway.accentHex}90, inset 0 0 12px ${activeColorway.accentHex}35`,
+                    }}
+                  >
+                    <svg
+                      viewBox="0 0 16 16"
+                      fill="currentColor"
+                      className="ml-0.5"
+                      style={{
+                        width: "calc(15px * var(--s))",
+                        height: "calc(15px * var(--s))",
+                      }}
+                      aria-hidden="true"
+                    >
+                      <path d="M4 2.8v10.4L13.2 8 4 2.8z" />
+                    </svg>
+                  </motion.span>
+                  <span
+                    className="font-display leading-[1.35] tracking-[0.12em] text-white/95"
+                    style={{ fontSize: "calc(12.5px * var(--s))" }}
+                  >
+                    WATCH
+                    <br />
+                    LOOKBOOK
+                  </span>
+                </motion.button>
+              </div>
             </div>
 
-            {/* STREET STYLE FOREVER + fine hairline directly below 04 */}
-            <div
-              className="hidden select-none sm:flex sm:flex-col"
-              style={{ gap: "calc(10px * var(--s))" }}
-            >
-              <div
-                className="font-medium leading-[1.35] tracking-[0.12em] text-white/55"
-                style={{ fontSize: "calc(10.5px * var(--s))" }}
-              >
-                STREET
-                <br />
-                STYLE
-                <br />
-                FOREVER
-              </div>
-              <div
-                className="h-[1px] bg-white/25"
-                style={{ width: "calc(28px * var(--s))" }}
-                aria-hidden="true"
+            {/* RIGHT COLUMN: Contiguous Purchase & Next-Drop Module */}
+            <div className="mt-6 flex justify-center sm:mt-0 sm:items-stretch sm:justify-end">
+              <PurchaseColumn
+                activeProductIndex={activeProductIndex}
+                activeProduct={activeProduct}
+                activeColorIndex={activeColorIndex}
+                activeColorway={activeColorway}
+                selectedSize={selectedSize}
+                isWishlisted={wishlistIds.includes(activeProduct.id)}
+                justAdded={justAdded}
+                thumbnails={thumbnails}
+                onSelectProduct={handleSelectProduct}
+                onSelectColorway={handleSelectColorway}
+                onSelectSize={setSelectedSize}
+                onAddToCart={handleAddToCart}
+                onToggleWishlist={handleToggleHeroWishlist}
+                onStepDrop={handleStepDrop}
               />
             </div>
           </div>
 
-          {/* Bottom-left horizontal Social Icons spanning cleanly under Rail & HOODIES */}
-          <div
-            className="pointer-events-auto hidden items-center sm:absolute sm:bottom-0 sm:left-0 sm:flex"
-            style={{ gap: "calc(12px * var(--s))" }}
-          >
-            {[
-              {
-                name: "Instagram",
-                path: "M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4zm5 5.5A3.5 3.5 0 1 0 15.5 12 3.5 3.5 0 0 0 12 8.5zm5.2-2.2a.9.9 0 1 0 .9.9.9.9 0 0 0-.9-.9z",
-              },
-              {
-                name: "Behance",
-                path: "M3 7h5.5a2.5 2.5 0 0 1 0 5H3V7zm0 5h6a2.5 2.5 0 0 1 0 5H3v-5zm11-4h6M14 14.5c0-2 1.5-3.5 3.5-3.5s3.5 1.5 3.5 3.5h-7c0 2 1.5 3 3.5 3 1.4 0 2.5-.6 3-1.5",
-              },
-              {
-                name: "YouTube",
-                path: "M21.5 8.2a2.7 2.7 0 0 0-1.9-1.9C17.9 5.8 12 5.8 12 5.8s-5.9 0-7.6.5a2.7 2.7 0 0 0-1.9 1.9C2 9.9 2 12 2 12s0 2.1.5 3.8a2.7 2.7 0 0 0 1.9 1.9c1.7.5 7.6.5 7.6.5s5.9 0 7.6-.5a2.7 2.7 0 0 0 1.9-1.9c.5-1.7.5-3.8.5-3.8s0-2.1-.5-3.8zM10 15V9l5 3-5 3z",
-              },
-            ].map((soc) => (
-              <button
-                key={soc.name}
-                type="button"
-                aria-label={soc.name}
-                onClick={() => handleSocialClick(soc.name)}
-                className="ux-focus flex cursor-pointer items-center justify-center rounded-full border border-white/18 bg-white/[0.06] text-white/75 transition-colors hover:border-white/50 hover:text-white"
-                style={{
-                  width: "calc(32px * var(--s))",
-                  height: "calc(32px * var(--s))",
-                }}
+          {/* Bottom-Center Scroll Progression & Direct Storefront Entry Cue */}
+          <AnimatePresence>
+            {!lookbookOpen && (
+              <motion.div
+                key="hero-scroll-cue"
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 12 }}
+                transition={SOFT_SPRING}
+                className="pointer-events-auto absolute bottom-5 left-1/2 z-[8] hidden -translate-x-1/2 sm:block"
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  style={{
-                    width: "calc(13px * var(--s))",
-                    height: "calc(13px * var(--s))",
-                  }}
-                  aria-hidden="true"
+                <motion.button
+                  type="button"
+                  whileHover={{ y: -2, scale: 1.02 }}
+                  whileTap={{ scale: 0.96 }}
+                  transition={TACTILE_SPRING}
+                  onClick={() => scrollToStorefront("overview")}
+                  className={`ux-focus inline-flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-full border px-4 py-2 text-xs font-medium transition-colors ${
+                    isLastHeroDrop
+                      ? "border-white/50 bg-white text-[#101116] shadow-[0_8px_28px_rgba(255,255,255,0.22)] hover:opacity-90"
+                      : "border-white/18 bg-[#101116]/82 text-white/85 hover:border-white/45 hover:text-white"
+                  }`}
                 >
-                  <path d={soc.path} />
-                </svg>
-              </button>
-            ))}
-          </div>
+                  <span className="tabular-nums">
+                    {isLastHeroDrop
+                      ? `All ${HERO_PRODUCTS.length} Hero Items Viewed · Scroll Down for Storefront`
+                      : `Scroll ${String(
+                          Math.min(activeProductIndex + 1, HERO_PRODUCTS.length)
+                        ).padStart(2, "0")} / ${String(
+                          HERO_PRODUCTS.length
+                        ).padStart(2, "0")} · Explore All Brands`}
+                  </span>
+                  <motion.span
+                    animate={{ y: [0, 2.5, 0] }}
+                    transition={{
+                      duration: 1.8,
+                      repeat: Infinity,
+                      ease: "easeInOut",
+                    }}
+                    className="inline-flex"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </motion.span>
+                </motion.button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </main>
 
-          {/* Sub-column B: Monumental Vertical White HOODIES Display Typography */}
-          <div
-            aria-hidden="true"
-            className="hidden select-none items-start justify-center sm:flex"
-            style={{ paddingTop: "calc(22px * var(--s))" }}
-          >
-            <div
-              className="vertical-hoodies-word text-white drop-shadow-[0_14px_34px_rgba(0,0,0,0.28)]"
-              style={{ fontSize: "calc(114px * var(--s))" }}
-            >
-              HOODIES
-            </div>
-          </div>
-
-          {/* Sub-column C: Editorial Headline, Copy, and Watch Lookbook CTA */}
-          <div
-            className="pointer-events-auto flex flex-col justify-start"
-            style={{
-              paddingTop: "calc(82px * var(--s))",
-              paddingLeft: "calc(14px * var(--s))",
+        {/* ================================================================ */}
+        {/* LIGHT MULTI-PAGE CLOTHING BRAND STOREFRONT (BELOW 5 HERO ITEMS)  */}
+        {/* ================================================================ */}
+        <div ref={storefrontRef}>
+          <BrandStorefront
+            scrollContainerRef={scrollRootRef}
+            activePage={activeStorefrontPage}
+            cartCount={cartCount}
+            cartPulseKey={cartPulseKey}
+            wishlistIds={wishlistIds}
+            loggedInUserName={loggedInUser?.name ?? null}
+            onSelectPage={handleSelectStorefrontPage}
+            onReturnToHero={scrollToHero}
+            onOpenSearch={() => setActiveOverlay("search")}
+            onOpenAccount={() => setActiveOverlay("account")}
+            onOpenCart={() => setActiveOverlay("cart")}
+            onInspectProduct={(prod, cardSlotId) => {
+              setInspectedCardSlotId(cardSlotId);
+              setInspectedProduct(prod);
             }}
-          >
-            <div
-              className="font-semibold tracking-[0.28em] text-white/85"
-              style={{ fontSize: "calc(11.5px * var(--s))" }}
-            >
-              {activeColorway.collectionTag}
-            </div>
-            <h1
-              className="font-display m-0 font-normal leading-[1.0] tracking-[0.02em] text-white"
-              style={{
-                fontSize: "calc(54px * var(--s))",
-                marginTop: "calc(12px * var(--s))",
-              }}
-            >
-              <span className="block">{headlineLine1}</span>
-              <span className="block">{headlineLine2}</span>
-            </h1>
-            <p
-              className="m-0 leading-[1.58] text-white/78"
-              style={{
-                fontSize: "calc(13.5px * var(--s))",
-                marginTop: "calc(16px * var(--s))",
-                maxWidth: "calc(262px * var(--s))",
-              }}
-            >
-              {activeColorway.description}
-            </p>
-
-            {/* Watch Lookbook Glowing Play Button */}
-            <button
-              type="button"
-              onClick={handleOpenLookbook}
-              className="ux-focus group inline-flex w-fit cursor-pointer items-center bg-transparent text-left"
-              style={{
-                marginTop: "calc(30px * var(--s))",
-                gap: "calc(16px * var(--s))",
-              }}
-            >
-              <span
-                className="flex items-center justify-center rounded-full border-2 bg-black/40 text-white transition-transform group-hover:scale-105"
-                style={{
-                  width: "calc(58px * var(--s))",
-                  height: "calc(58px * var(--s))",
-                  borderColor: activeColorway.accentHex,
-                  boxShadow: `0 0 28px ${activeColorway.accentHex}90, inset 0 0 12px ${activeColorway.accentHex}35`,
-                }}
-              >
-                <svg
-                  viewBox="0 0 16 16"
-                  fill="currentColor"
-                  className="ml-0.5"
-                  style={{
-                    width: "calc(15px * var(--s))",
-                    height: "calc(15px * var(--s))",
-                  }}
-                  aria-hidden="true"
-                >
-                  <path d="M4 2.8v10.4L13.2 8 4 2.8z" />
-                </svg>
-              </span>
-              <span
-                className="font-display leading-[1.35] tracking-[0.12em] text-white/95"
-                style={{ fontSize: "calc(12.5px * var(--s))" }}
-              >
-                WATCH
-                <br />
-                LOOKBOOK
-              </span>
-            </button>
-          </div>
-        </div>
-
-        {/* RIGHT COLUMN: Contiguous Purchase & Next-Drop Module */}
-        <div className="mt-6 flex justify-center sm:mt-0 sm:items-stretch sm:justify-end">
-          <PurchaseColumn
-            activeIndex={activeIndex}
-            activeColorway={activeColorway}
-            selectedSize={selectedSize}
-            isWishlisted={wishlistIds.includes(activeColorway.id)}
-            justAdded={justAdded}
-            thumbnails={thumbnails}
-            onSelectColorway={handleSelectColorway}
-            onSelectSize={setSelectedSize}
-            onAddToCart={handleAddToCart}
-            onToggleWishlist={handleToggleWishlist}
-            onStepDrop={handleStepDrop}
+            onQuickAddToCart={handleAddCatalogProductToCart}
+            onToggleWishlist={handleToggleProductWishlist}
           />
         </div>
-      </div>
 
-      {/* Subtle social handle toast */}
-      {socialToast && (
-        <div
-          role="status"
-          className="fixed bottom-5 left-5 z-[30] rounded-full border border-white/15 bg-[#121318]/95 px-4 py-2 text-[12px] font-medium text-white shadow-xl"
-        >
-          {socialToast}
-        </div>
-      )}
+        {/* Smooth Framer Motion status / add-to-bag toast */}
+        <AnimatePresence>
+          {socialToast && (
+            <motion.div
+              key={socialToast}
+              role="status"
+              initial={{ opacity: 0, y: 18, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.95 }}
+              transition={SOFT_SPRING}
+              className="fixed bottom-5 left-5 z-[50] rounded-full border border-white/15 bg-[#121318]/95 px-4 py-2 text-[12px] font-medium text-white shadow-xl"
+            >
+              {socialToast}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-      {/* Accessible live announcements */}
-      <p className="sr-only" aria-live="polite" aria-atomic="true">
-        {liveStatus}
-      </p>
+        {/* Accessible live announcements */}
+        <p className="sr-only" aria-live="polite" aria-atomic="true">
+          {liveStatus}
+        </p>
 
-      {/* Interactive Overlays: Lookbook Turntable, Customise 3D, Cart Drawer, Search, Account */}
-      <UrbanxOverlays
-        activeOverlay={activeOverlay}
-        lookbookOpen={lookbookOpen}
-        activeCameraPreset={activeCameraPreset}
-        activeColorway={activeColorway}
-        customization={customization}
-        cart={cart}
-        wishlistIds={wishlistIds}
-        thumbnails={thumbnails}
-        onCloseOverlay={() => setActiveOverlay(null)}
-        onCloseLookbook={() => {
-          setLookbookOpen(false);
-          setActiveCameraPreset("hero");
-          hoodieStageRef.current?.setCameraPreset("hero");
-        }}
-        onSelectCameraPreset={handleSelectCameraPreset}
-        onUpdateCustomization={setCustomization}
-        onSelectColorway={handleSelectColorway}
-        onUpdateCartQty={handleUpdateCartQty}
-        onRemoveCartItem={handleRemoveCartItem}
-        onClearCart={() => setCart([])}
+        {/* Interactive Overlays: Lookbook Turntable, Customise 3D, Cart Drawer, Search */}
+        <UrbanxOverlays
+          activeOverlay={activeOverlay}
+          lookbookOpen={lookbookOpen}
+          activeCameraPreset={activeCameraPreset}
+          activeColorway={activeColorway}
+          customization={customization}
+          cart={cart}
+          wishlistIds={wishlistIds}
+          thumbnails={thumbnails}
+          onCloseOverlay={() => setActiveOverlay(null)}
+          onCloseLookbook={() => {
+            setLookbookOpen(false);
+            setActiveCameraPreset("hero");
+            hoodieStageRef.current?.setCameraPreset("hero");
+          }}
+          onSelectCameraPreset={handleSelectCameraPreset}
+          onUpdateCustomization={setCustomization}
+          onSelectHeroProduct={(idx) => handleSelectProduct(idx)}
+          onSelectColorway={handleSelectColorway}
+          onSelectCatalogProduct={(prod) => {
+            setInspectedCardSlotId(undefined);
+            setInspectedProduct(prod);
+          }}
+          onUpdateCartQty={handleUpdateCartQty}
+          onRemoveCartItem={handleRemoveCartItem}
+          onClearCart={() => setCart([])}
+          onPlaceOrder={handlePlaceOrder}
+          onOpenAccountPage={() => setActiveOverlay("account")}
+        />
+
+        {/* Login Modal (logged out) & Multi-Option Account Drawer (logged in) */}
+        <AccountModalDrawer
+          isOpen={activeOverlay === "account"}
+          user={loggedInUser}
+          orders={orders}
+          wishlistIds={wishlistIds}
+          cartCount={cartCount}
+          onClose={() => setActiveOverlay(null)}
+          onLoginSuccess={(nextUser) => {
+            setLoggedInUser(nextUser);
+            try {
+              window.localStorage.setItem(
+                AUTH_SESSION_KEY,
+                JSON.stringify(nextUser)
+              );
+            } catch {
+              // Ignore storage quota errors
+            }
+            setSocialToast(
+              nextUser.name && nextUser.name !== "Member"
+                ? `Signed in as ${nextUser.name}`
+                : `Signed in with ${nextUser.phone}`
+            );
+            window.setTimeout(() => setSocialToast(null), 2600);
+          }}
+          onUpdateUser={(updatedUser) => {
+            setLoggedInUser(updatedUser);
+            try {
+              window.localStorage.setItem(
+                AUTH_SESSION_KEY,
+                JSON.stringify(updatedUser)
+              );
+            } catch {
+              // Ignore storage quota errors
+            }
+          }}
+          onLogout={() => {
+            setLoggedInUser(null);
+            try {
+              window.localStorage.removeItem(AUTH_SESSION_KEY);
+            } catch {
+              // Ignore storage errors
+            }
+            setSocialToast("Signed out of your account");
+            window.setTimeout(() => setSocialToast(null), 2400);
+          }}
+          onOpenCart={() => setActiveOverlay("cart")}
+          onSelectHeroProduct={(idx) => handleSelectProduct(idx)}
+          onSelectColorway={handleSelectColorway}
+          onSelectCatalogProduct={(prod) => {
+            setInspectedCardSlotId(undefined);
+            setInspectedProduct(prod);
+          }}
+          onToggleWishlist={handleToggleProductWishlist}
+        />
+      </motion.div>
+
+      {/* Product Detail Modal mounted outside scrollRootRef for exact viewport layoutRoot shared transitions */}
+      <ProductDetailModal
+        product={inspectedProduct}
+        cardSlotId={inspectedCardSlotId}
+        isWishlisted={
+          inspectedProduct ? wishlistIds.includes(inspectedProduct.id) : false
+        }
+        onClose={() => setInspectedProduct(null)}
+        onToggleWishlist={handleToggleProductWishlist}
+        onAddToCart={handleAddCatalogProductToCart}
       />
-    </main>
+    </MotionConfig>
   );
 }
