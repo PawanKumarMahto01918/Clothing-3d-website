@@ -1,0 +1,8 @@
+{
+  "name": "URBANX — 3D Streetwear Hoodie Showcase",
+  "description": "Interactive pure-3D streetwear storefront for URBANX featuring a sculpted 360-degree oversized hoodie, live colorway transitions, custom studio lighting, and full shopping experience.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,157 @@
+@import "tailwindcss";
+
+:root {
+  --font-display: "Russo One", "Chakra Petch", "Arial Black", sans-serif;
+  --font-body: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --accent: #f05f16;
+  --accent-hover: #ff7226;
+  --surface-dark: #141519;
+  --surface-card: rgba(35, 37, 44, 0.9);
+  --border-subtle: rgba(255, 255, 255, 0.14);
+  --s: 1;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #101116;
+  color: #ffffff;
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Main full-viewport studio shell */
+.urbanx-stage {
+  position: relative;
+  width: 100%;
+  height: 100svh;
+  min-height: 100svh;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* Full-bleed WebGL canvas mount */
+.urbanx-webgl-mount {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  cursor: grab;
+  touch-action: none;
+}
+
+.urbanx-webgl-mount:active {
+  cursor: grabbing;
+}
+
+.urbanx-webgl-mount canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  outline: none;
+}
+
+/* Vertical monumental HOODIES text */
+.vertical-hoodies-word {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-family: var(--font-display);
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  line-height: 0.78;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* Subtle architectural studio backdrop layer behind hoodie */
+.studio-beam {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+}
+
+/* Focus ring */
+.ux-focus:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+/* Custom slim scrollbar for drawers */
+.ux-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.ux-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ux-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 9999px;
+}
+
+@media (max-width: 639px) {
+  html,
+  body,
+  #root {
+    overflow-y: auto;
+    height: auto;
+    min-height: 100%;
+  }
+  .urbanx-stage {
+    height: auto;
+    min-height: 100svh;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .urbanx-webgl-mount {
+    position: relative;
+    inset: auto;
+    z-index: 4;
+    width: 100%;
+    height: 360px;
+    margin: 4px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .urbanx-stage,
+  * {
+    scroll-behavior: auto !important;
+  }
+}
