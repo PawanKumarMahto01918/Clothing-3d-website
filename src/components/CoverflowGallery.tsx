@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { Plus } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   motion,
   useMotionValue,
@@ -10,7 +9,6 @@ import {
 import type { CatalogProduct } from "../config/catalog";
 import { formatInr } from "../config/hoodies";
 import { SmoothImage } from "./SmoothImage";
-import { TACTILE_SPRING } from "../utils/motion";
 
 export interface CoverflowOptions {
   /** Rotation angle in degrees applied to side cards facing the center */
@@ -84,9 +82,9 @@ interface CoverflowCardProps {
   cardWidth: number;
   cardHeight: number;
   arrange: GalleryArrangeFn;
+  shouldSuppressClick: () => boolean;
   onFocus: () => void;
   onInspect: () => void;
-  onQuickAdd: () => void;
 }
 
 const CoverflowCard: React.FC<CoverflowCardProps> = ({
@@ -97,9 +95,9 @@ const CoverflowCard: React.FC<CoverflowCardProps> = ({
   cardWidth,
   cardHeight,
   arrange,
+  shouldSuppressClick,
   onFocus,
   onInspect,
-  onQuickAdd,
 }) => {
   const x = useTransform(progress, (p) => arrange(index - p, cardWidth).x);
   const z = useTransform(progress, (p) => arrange(index - p, cardWidth).z);
@@ -126,6 +124,7 @@ const CoverflowCard: React.FC<CoverflowCardProps> = ({
       tabIndex={0}
       onClick={(e) => {
         e.stopPropagation();
+        if (shouldSuppressClick()) return;
         if (isActive) {
           onInspect();
         } else {
@@ -176,24 +175,6 @@ const CoverflowCard: React.FC<CoverflowCardProps> = ({
           }}
         />
 
-        {/* Quick add button on focused product card */}
-        {isActive && (
-          <motion.button
-            type="button"
-            whileHover={{ scale: 1.08 }}
-            whileTap={{ scale: 0.9 }}
-            transition={TACTILE_SPRING}
-            onClick={(e) => {
-              e.stopPropagation();
-              onQuickAdd();
-            }}
-            aria-label={`Quick add ${product.name} to bag`}
-            className="ux-focus absolute top-3 right-3 z-20 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-white/92 text-[#111216] shadow-md backdrop-blur-xs transition-colors hover:bg-[#f05f16] hover:text-white"
-          >
-            <Plus className="h-4 w-4" />
-          </motion.button>
-        )}
-
         {/* Subtle side-card shade that lightens on hover to invite clicking */}
         <div
           aria-hidden="true"
@@ -231,14 +212,14 @@ export interface GalleryProps {
   items: CatalogProduct[];
   arrange?: GalleryArrangeFn;
   onInspectProduct: (product: CatalogProduct) => void;
-  onQuickAddProduct: (product: CatalogProduct) => void;
+  onQuickAddProduct?: (product: CatalogProduct) => void;
 }
 
 /**
  * Full Edge-to-Edge Interactive 3D Coverflow Product Gallery:
- * Starts balanced on the middle card. Clicking any side card smoothly slides
- * the gallery in that direction to bring the clicked card into the center;
- * clicking the centered card opens the product view modal.
+ * Supports horizontal touch swipe & pointer drag as well as side-card tap.
+ * Swiping left/right smoothly scrubs the 3D cards and snaps with flick momentum;
+ * tapping the centered card opens the full product detail view.
  */
 export const Gallery: React.FC<GalleryProps> = ({
   items,
@@ -249,14 +230,17 @@ export const Gallery: React.FC<GalleryProps> = ({
     centerSpacing: 0.9,
   }),
   onInspectProduct,
-  onQuickAddProduct,
 }) => {
   const middleIndex = Math.min(
     Math.floor(items.length / 2),
     Math.max(0, items.length - 1)
   );
   const [activeIndex, setActiveIndex] = useState(middleIndex);
+  const activeIndexRef = useRef(middleIndex);
+  activeIndexRef.current = activeIndex;
+
   const [cardWidth, setCardWidth] = useState(292);
+  const [isDragging, setIsDragging] = useState(false);
 
   const targetProgress = useMotionValue(middleIndex);
   const smoothProgress = useSpring(targetProgress, {
@@ -264,6 +248,29 @@ export const Gallery: React.FC<GalleryProps> = ({
     damping: 25,
     mass: 0.85,
   });
+
+  const dragRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    lastX: number;
+    startTime: number;
+    startProgress: number;
+    axis: "pending" | "horizontal" | "vertical";
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    startTime: 0,
+    startProgress: middleIndex,
+    axis: "pending",
+  });
+
+  const suppressClickUntilRef = useRef(0);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const updateSize = () => {
@@ -290,6 +297,184 @@ export const Gallery: React.FC<GalleryProps> = ({
     [items.length, targetProgress]
   );
 
+  // Mouse/pen horizontal drag gesture handlers (native touch listeners handle mobile touch swipes)
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === "touch") return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      dragRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        startTime: performance.now(),
+        startProgress: targetProgress.get(),
+        axis: "pending",
+      };
+    },
+    [targetProgress]
+  );
+
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (!drag.active || drag.pointerId !== e.pointerId) return;
+
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      drag.lastX = e.clientX;
+
+      if (drag.axis === "pending") {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (Math.abs(dx) > Math.abs(dy) * 1.05) {
+          drag.axis = "horizontal";
+          setIsDragging(true);
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Pointer capture optional on some mobile browsers
+          }
+        } else {
+          drag.axis = "vertical";
+          return;
+        }
+      }
+
+      if (drag.axis !== "horizontal") return;
+
+      const maxIndex = Math.max(0, items.length - 1);
+      const stepPx = Math.max(120, cardWidth * 0.78);
+      let nextProgress = drag.startProgress - dx / stepPx;
+
+      // Soft rubber-band resistance past first/last card
+      if (nextProgress < 0) {
+        nextProgress = nextProgress * 0.3;
+      } else if (nextProgress > maxIndex) {
+        nextProgress = maxIndex + (nextProgress - maxIndex) * 0.3;
+      }
+
+      targetProgress.set(nextProgress);
+    },
+    [cardWidth, items.length, targetProgress]
+  );
+
+  const finishDrag = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (!drag.active || drag.pointerId !== e.pointerId) return;
+
+      const wasHorizontal = drag.axis === "horizontal";
+      const dx = e.clientX - drag.startX;
+      const elapsed = Math.max(16, performance.now() - drag.startTime);
+      const velocity = dx / elapsed; // px per ms
+
+      drag.active = false;
+      drag.pointerId = null;
+      drag.axis = "pending";
+      setIsDragging(false);
+
+      if (wasHorizontal) {
+        suppressClickUntilRef.current = performance.now() + 280;
+        const current = targetProgress.get();
+        let snapped = Math.round(current);
+
+        // Quick flick advances at least one card in the swipe direction
+        if (
+          snapped === Math.round(drag.startProgress) &&
+          (Math.abs(dx) > 32 || Math.abs(velocity) > 0.32)
+        ) {
+          snapped = Math.round(drag.startProgress) + (dx < 0 ? 1 : -1);
+        }
+
+        focusIndex(snapped);
+      }
+    },
+    [focusIndex, targetProgress]
+  );
+
+  // Also support native touch events so iOS/Android Safari never swallows horizontal swipes
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchStartTime = 0;
+    let touchStartProgress = 0;
+    let touchAxis: "pending" | "horizontal" | "vertical" = "pending";
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      touchStartX = t.clientX;
+      touchStartY = t.clientY;
+      touchStartTime = performance.now();
+      touchStartProgress = targetProgress.get();
+      touchAxis = "pending";
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - touchStartX;
+      const dy = t.clientY - touchStartY;
+
+      if (touchAxis === "pending") {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        touchAxis = Math.abs(dx) > Math.abs(dy) * 1.05 ? "horizontal" : "vertical";
+      }
+
+      if (touchAxis !== "horizontal") return;
+      e.preventDefault();
+
+      const maxIndex = Math.max(0, items.length - 1);
+      const stepPx = Math.max(120, cardWidth * 0.78);
+      let nextProgress = touchStartProgress - dx / stepPx;
+      if (nextProgress < 0) nextProgress = nextProgress * 0.3;
+      else if (nextProgress > maxIndex)
+        nextProgress = maxIndex + (nextProgress - maxIndex) * 0.3;
+      targetProgress.set(nextProgress);
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (touchAxis !== "horizontal") return;
+      touchAxis = "pending";
+      suppressClickUntilRef.current = performance.now() + 280;
+
+      const t = e.changedTouches[0];
+      const dx = t ? t.clientX - touchStartX : 0;
+      const elapsed = Math.max(16, performance.now() - touchStartTime);
+      const velocity = dx / elapsed;
+
+      let snapped = Math.round(targetProgress.get());
+      if (
+        snapped === Math.round(touchStartProgress) &&
+        (Math.abs(dx) > 28 || Math.abs(velocity) > 0.28)
+      ) {
+        snapped = Math.round(touchStartProgress) + (dx < 0 ? 1 : -1);
+      }
+      focusIndex(snapped);
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, [cardWidth, focusIndex, items.length, targetProgress]);
+
+  const shouldSuppressClick = useCallback(
+    () => performance.now() < suppressClickUntilRef.current,
+    []
+  );
+
   if (items.length === 0) return null;
 
   const cardHeight = Math.round((cardWidth * 4) / 3);
@@ -299,11 +484,19 @@ export const Gallery: React.FC<GalleryProps> = ({
       aria-label="3D Product Coverflow Gallery"
       className="relative left-1/2 w-screen -translate-x-1/2 overflow-x-clip py-6 sm:py-10"
     >
-      {/* Perspective stage without preserve-3d so negative-Z side cards always receive clicks reliably */}
+      {/* Perspective stage with smooth touch swipe & pointer drag (pan-y preserves vertical page scrolling) */}
       <div
-        className="pointer-events-none relative h-[380px] w-full select-none sm:h-[445px] lg:h-[495px]"
+        ref={stageRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        className={`relative h-[380px] w-full select-none sm:h-[445px] lg:h-[495px] ${
+          isDragging ? "cursor-grabbing" : "cursor-grab"
+        }`}
         style={{
           perspective: 1200,
+          touchAction: "pan-y",
         }}
       >
         {items.map((product, idx) => (
@@ -316,9 +509,9 @@ export const Gallery: React.FC<GalleryProps> = ({
             cardWidth={cardWidth}
             cardHeight={cardHeight}
             arrange={arrange}
+            shouldSuppressClick={shouldSuppressClick}
             onFocus={() => focusIndex(idx)}
             onInspect={() => onInspectProduct(product)}
-            onQuickAdd={() => onQuickAddProduct(product)}
           />
         ))}
       </div>
