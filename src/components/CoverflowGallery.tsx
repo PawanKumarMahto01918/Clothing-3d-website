@@ -482,7 +482,7 @@ export const Gallery: React.FC<GalleryProps> = ({
   return (
     <section
       aria-label="3D Product Coverflow Gallery"
-      className="relative left-1/2 w-screen -translate-x-1/2 overflow-x-clip py-6 sm:py-10"
+      className="relative -mx-4 overflow-x-clip py-6 sm:left-1/2 sm:mx-0 sm:w-screen sm:-translate-x-1/2 sm:py-10"
     >
       {/* Perspective stage with smooth touch swipe & pointer drag (pan-y preserves vertical page scrolling) */}
       <div

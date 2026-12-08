@@ -164,13 +164,15 @@ body,
   }
   body,
   #root {
-    overflow: visible;
+    overflow-x: clip;
+    overflow-y: visible;
     height: auto;
     min-height: 100%;
   }
   .urbanx-scroll-root {
     height: auto;
-    overflow: visible;
+    overflow-x: clip;
+    overflow-y: visible;
   }
   .urbanx-stage {
     height: auto;

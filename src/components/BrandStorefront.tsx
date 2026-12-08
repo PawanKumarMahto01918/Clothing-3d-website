@@ -823,14 +823,14 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
           </div>
         </div>
 
-        {/* Spring-driven scroll progress bar */}
+        {/* Spring-driven scroll progress bar (desktop/tablet only) */}
         <motion.div
           aria-hidden="true"
           style={{
             scaleX: smoothScrollProgress,
             transformOrigin: "left center",
           }}
-          className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] bg-[#f05f16]"
+          className="pointer-events-none absolute right-0 bottom-0 left-0 hidden h-[2px] bg-[#f05f16] sm:block"
         />
 
         {/* Mobile Hamburger Navigation Dropdown anchored directly beneath the sticky top bar */}
