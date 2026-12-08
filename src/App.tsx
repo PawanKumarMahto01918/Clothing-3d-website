@@ -19,7 +19,7 @@ import {
   TACTILE_SPRING,
   smoothScrollVertical,
 } from "./utils/motion";
-import { HoodieStage, type HoodieCameraPreset } from "./three/HoodieStage";
+import { GarmentStage, type GarmentCameraPreset } from "./three/GarmentStage";
 import { UrbanxHeader } from "./components/UrbanxHeader";
 import { PurchaseColumn } from "./components/PurchaseColumn";
 import {
@@ -28,12 +28,19 @@ import {
   type CartItem,
 } from "./components/UrbanxOverlays";
 import { BrandStorefront } from "./components/BrandStorefront";
+import type { PolicyPageId } from "./components/PolicyPage";
 import { ProductDetailModal } from "./components/ProductDetailModal";
 import {
   AccountModalDrawer,
   type AuthUser,
+  type DrawerSection,
   type PlacedOrder,
 } from "./components/AccountModalDrawer";
+import {
+  CheckoutModal,
+  type CheckoutOrderPayload,
+} from "./components/CheckoutModal";
+import { StudioPreloader } from "./components/StudioPreloader";
 import Text3DFlip from "./components/ui/text-3d-flip";
 
 const ORDERS_STORAGE_KEY = "pehnawa_orders_v1";
@@ -70,7 +77,7 @@ export default function App() {
   const stageShellRef = useRef<HTMLElement | null>(null);
   const storefrontRef = useRef<HTMLDivElement | null>(null);
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
-  const hoodieStageRef = useRef<HoodieStage | null>(null);
+  const hoodieStageRef = useRef<GarmentStage | null>(null);
   const wheelFilterRef = useRef<WheelStepFilter>(new WheelStepFilter());
   const heroHandoffLockRef = useRef(false);
 
@@ -118,6 +125,8 @@ export default function App() {
   const [cartPulseKey, setCartPulseKey] = useState(0);
 
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
+  const [accountInitialSection, setAccountInitialSection] =
+    useState<DrawerSection>("menu");
   const activeOverlayRef = useRef<ActiveOverlay>(null);
   activeOverlayRef.current = activeOverlay;
 
@@ -129,9 +138,14 @@ export default function App() {
   const inspectedProductRef = useRef<CatalogProduct | null>(null);
   inspectedProductRef.current = inspectedProduct;
 
+  const [selectedProductPage, setSelectedProductPage] =
+    useState<CatalogProduct | null>(null);
+  const [activePolicyPage, setActivePolicyPage] =
+    useState<PolicyPageId | null>(null);
+
   const [lookbookOpen, setLookbookOpen] = useState(false);
   const [activeCameraPreset, setActiveCameraPreset] =
-    useState<HoodieCameraPreset>("hero");
+    useState<GarmentCameraPreset>("hero");
 
   const [customization, setCustomization] = useState<HoodieCustomization>({
     showChestGraphic: true,
@@ -165,6 +179,22 @@ export default function App() {
   const [liveStatus, setLiveStatus] = useState("");
   const [socialToast, setSocialToast] = useState<string | null>(null);
 
+  // Real Hero Readiness State (3D WebGL textures + cutouts + fonts + window load)
+  const [heroAssetsProgress, setHeroAssetsProgress] = useState({
+    loaded: 0,
+    total: 1,
+    primaryReady: false,
+  });
+  const [fontsReady, setFontsReady] = useState(false);
+  const [windowLoaded, setWindowLoaded] = useState(
+    () => typeof document !== "undefined" && document.readyState === "complete"
+  );
+  const [heroPaintReady, setHeroPaintReady] = useState(false);
+  const [loadSafetyReleased, setLoadSafetyReleased] = useState(false);
+  const [preloaderVisible, setPreloaderVisible] = useState(true);
+  const preloaderVisibleRef = useRef(true);
+  preloaderVisibleRef.current = preloaderVisible;
+
   const activeProduct =
     HERO_PRODUCTS[activeProductIndex] ?? HERO_PRODUCTS[0];
   const activeColorway =
@@ -195,24 +225,42 @@ export default function App() {
     const shell = stageShellRef.current;
     if (!shell) return;
 
+    let lastScale = "";
+    let rafId = 0;
+
     const updateScale = () => {
       const vw = shell.clientWidth || window.innerWidth;
       const vh = shell.clientHeight || window.innerHeight;
-      if (vw < 640) {
-        shell.style.setProperty("--s", "0.85");
-      } else {
-        const s = Math.max(0.46, Math.min(1.22, Math.min(vw / 1440, vh / 900)));
-        shell.style.setProperty("--s", s.toFixed(4));
+      const nextScale =
+        vw < 640
+          ? "0.85"
+          : Math.max(0.46, Math.min(1.22, Math.min(vw / 1440, vh / 900))).toFixed(
+              4
+            );
+      if (nextScale !== lastScale) {
+        lastScale = nextScale;
+        shell.style.setProperty("--s", nextScale);
       }
     };
 
+    const scheduleScale = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        updateScale();
+      });
+    };
+
     updateScale();
-    const ro = new ResizeObserver(updateScale);
+    const ro = new ResizeObserver(scheduleScale);
     ro.observe(shell);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
 
-  // Mount interactive WebGL 3D relief HoodieStage once
+  // Mount interactive WebGL 3D relief GarmentStage once
   useEffect(() => {
     const mountEl = canvasMountRef.current;
     if (!mountEl) return;
@@ -221,32 +269,137 @@ export default function App() {
       "(prefers-reduced-motion: reduce)"
     ).matches;
 
-    const stage = new HoodieStage(mountEl, reducedMotion, {
+    const stage = new GarmentStage(mountEl, reducedMotion, {
       onReady: (thumbs) => {
         setThumbnails((prev) => ({ ...prev, ...thumbs }));
       },
       onBackgroundBlend: (topRgb, glowRgb, bottomRgb) => {
         applyStudioBackdrop(topRgb, glowRgb, bottomRgb);
       },
+      onLoadProgress: (loaded, total, isPrimaryReady) => {
+        setHeroAssetsProgress({
+          loaded,
+          total: Math.max(1, total),
+          primaryReady: isPrimaryReady,
+        });
+      },
     });
     hoodieStageRef.current = stage;
 
+    let rafId = 0;
+    let lastW = 0;
+    let lastH = 0;
     const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) {
-          stage.updateViewport(width, height, false);
-        }
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      const width = Math.round(entry.contentRect.width);
+      const height = Math.round(entry.contentRect.height);
+      if (width <= 0 || height <= 0 || (width === lastW && height === lastH)) {
+        return;
       }
+      lastW = width;
+      lastH = height;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        stage.updateViewport(width, height, false);
+      });
     });
     ro.observe(mountEl);
 
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       stage.dispose();
       hoodieStageRef.current = null;
     };
   }, [applyStudioBackdrop]);
+
+  // Track web font loading, full document load, and a safety release ceiling
+  useEffect(() => {
+    let cancelled = false;
+
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready
+        .then(() => {
+          if (!cancelled) setFontsReady(true);
+        })
+        .catch(() => {
+          if (!cancelled) setFontsReady(true);
+        });
+    } else {
+      setFontsReady(true);
+    }
+
+    const onWindowLoad = () => {
+      if (!cancelled) setWindowLoaded(true);
+    };
+    if (document.readyState === "complete") {
+      setWindowLoaded(true);
+    } else {
+      window.addEventListener("load", onWindowLoad, { once: true });
+    }
+
+    // Safety fallback so a slow/blocked image can never trap the visitor
+    const safetyTimer = window.setTimeout(() => {
+      if (!cancelled) setLoadSafetyReleased(true);
+    }, 8500);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("load", onWindowLoad);
+      window.clearTimeout(safetyTimer);
+    };
+  }, []);
+
+  const allHeroAssetsDone =
+    heroAssetsProgress.total > 0 &&
+    heroAssetsProgress.loaded >= heroAssetsProgress.total;
+
+  // Wait 2 animation frames after textures + fonts finish so WebGL paints the crisp garment before revealing
+  useEffect(() => {
+    if (
+      heroPaintReady ||
+      !(
+        (allHeroAssetsDone && fontsReady && windowLoaded) ||
+        loadSafetyReleased
+      )
+    ) {
+      return;
+    }
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        setHeroPaintReady(true);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [
+    allHeroAssetsDone,
+    fontsReady,
+    windowLoaded,
+    loadSafetyReleased,
+    heroPaintReady,
+  ]);
+
+  const heroLoadPercent = loadSafetyReleased
+    ? 100
+    : Math.min(
+        100,
+        Math.round(
+          (heroAssetsProgress.loaded / Math.max(1, heroAssetsProgress.total)) *
+            85 +
+            (fontsReady ? 10 : 0) +
+            (windowLoaded ? 5 : 0)
+        )
+      );
+
+  const handlePreloaderComplete = useCallback(() => {
+    setPreloaderVisible(false);
+  }, []);
 
   // Sync live studio customization
   useEffect(() => {
@@ -255,6 +408,8 @@ export default function App() {
 
   // Framer Motion smooth vertical scroll into Storefront
   const scrollToStorefront = useCallback((page?: StorefrontPageId) => {
+    setSelectedProductPage(null);
+    setActivePolicyPage(null);
     if (page) {
       setActiveStorefrontPage(page);
     }
@@ -346,6 +501,10 @@ export default function App() {
     if (!root) return;
 
     const onWheel = (e: WheelEvent) => {
+      if (preloaderVisibleRef.current) {
+        e.preventDefault();
+        return;
+      }
       if (
         window.innerWidth < 640 ||
         activeOverlayRef.current !== null ||
@@ -423,6 +582,7 @@ export default function App() {
         }
       }
       if (
+        preloaderVisibleRef.current ||
         activeOverlayRef.current !== null ||
         inspectedProductRef.current !== null
       ) {
@@ -477,6 +637,8 @@ export default function App() {
 
   const handleSelectStorefrontPage = useCallback(
     (page: StorefrontPageId) => {
+      setSelectedProductPage(null);
+      setActivePolicyPage(null);
       setActiveStorefrontPage(page);
       if (page === "men") setActiveCategory("Men");
       else if (page === "women") setActiveCategory("Women");
@@ -500,6 +662,82 @@ export default function App() {
     },
     []
   );
+
+  const handleOpenProductPage = useCallback((product: CatalogProduct) => {
+    setActiveOverlay(null);
+    setActivePolicyPage(null);
+    setSelectedProductPage(product);
+    const target = storefrontRef.current;
+    const root = scrollRootRef.current;
+    if (!target) return;
+    window.requestAnimationFrame(() => {
+      if (window.innerWidth < 640) {
+        smoothScrollVertical(
+          window,
+          target.getBoundingClientRect().top + window.scrollY,
+          0.56
+        );
+      } else if (root) {
+        smoothScrollVertical(root, target.offsetTop, 0.56);
+      }
+    });
+  }, []);
+
+  const handleCloseProductPage = useCallback(() => {
+    setSelectedProductPage(null);
+    const target = storefrontRef.current;
+    const root = scrollRootRef.current;
+    if (!target) return;
+    window.requestAnimationFrame(() => {
+      if (window.innerWidth < 640) {
+        smoothScrollVertical(
+          window,
+          target.getBoundingClientRect().top + window.scrollY,
+          0.45
+        );
+      } else if (root) {
+        smoothScrollVertical(root, target.offsetTop, 0.45);
+      }
+    });
+  }, []);
+
+  const handleOpenPolicyPage = useCallback((policy: PolicyPageId) => {
+    setActiveOverlay(null);
+    setSelectedProductPage(null);
+    setActivePolicyPage(policy);
+    const target = storefrontRef.current;
+    const root = scrollRootRef.current;
+    if (!target) return;
+    window.requestAnimationFrame(() => {
+      if (window.innerWidth < 640) {
+        smoothScrollVertical(
+          window,
+          target.getBoundingClientRect().top + window.scrollY,
+          0.56
+        );
+      } else if (root) {
+        smoothScrollVertical(root, target.offsetTop, 0.56);
+      }
+    });
+  }, []);
+
+  const handleClosePolicyPage = useCallback(() => {
+    setActivePolicyPage(null);
+    const target = storefrontRef.current;
+    const root = scrollRootRef.current;
+    if (!target) return;
+    window.requestAnimationFrame(() => {
+      if (window.innerWidth < 640) {
+        smoothScrollVertical(
+          window,
+          target.getBoundingClientRect().top + window.scrollY,
+          0.45
+        );
+      } else if (root) {
+        smoothScrollVertical(root, target.offsetTop, 0.45);
+      }
+    });
+  }, []);
 
   const handleAddToCart = useCallback(() => {
     const prod = HERO_PRODUCTS[activeProductIndexRef.current];
@@ -611,18 +849,23 @@ export default function App() {
     setCart((prev) => prev.filter((item) => item.key !== key));
   }, []);
 
-  const handlePlaceOrder = useCallback(
-    (orderRef: string, items: CartItem[], total: number) => {
+  const handleCompleteCheckoutOrder = useCallback(
+    (payload: CheckoutOrderPayload) => {
       const placed: PlacedOrder = {
-        id: orderRef,
+        id: payload.orderRef,
         placedAt: new Date().toLocaleDateString("en-IN", {
           day: "2-digit",
           month: "short",
           year: "numeric",
         }),
-        status: "Confirmed · Express Dispatch",
-        total,
-        items,
+        status: `Confirmed · ${payload.deliveryMethodLabel}`,
+        total: payload.total,
+        items: payload.items,
+        shippingAddress: payload.shippingAddress,
+        paymentMethodLabel: payload.paymentMethodLabel,
+        deliveryMethodLabel: payload.deliveryMethodLabel,
+        estimatedDelivery: payload.estimatedDelivery,
+        discount: payload.discount,
       };
       setOrders((prev) => {
         const next = [placed, ...prev];
@@ -633,6 +876,10 @@ export default function App() {
         }
         return next;
       });
+      setCart([]);
+      setLiveStatus(`Order #${payload.orderRef} confirmed.`);
+      setSocialToast(`Order #${payload.orderRef} confirmed`);
+      window.setTimeout(() => setSocialToast(null), 2800);
     },
     []
   );
@@ -643,7 +890,7 @@ export default function App() {
     hoodieStageRef.current?.setCameraPreset("spin");
   }, []);
 
-  const handleSelectCameraPreset = useCallback((preset: HoodieCameraPreset) => {
+  const handleSelectCameraPreset = useCallback((preset: GarmentCameraPreset) => {
     setActiveCameraPreset(preset);
     hoodieStageRef.current?.setCameraPreset(preset);
   }, []);
@@ -713,7 +960,10 @@ export default function App() {
             onLogoClick={scrollToHero}
             onSelectCategory={handleSelectCategory}
             onOpenSearch={() => setActiveOverlay("search")}
-            onOpenAccount={() => setActiveOverlay("account")}
+            onOpenAccount={() => {
+              setAccountInitialSection("menu");
+              setActiveOverlay("account");
+            }}
             onOpenCart={() => setActiveOverlay("cart")}
           />
 
@@ -734,6 +984,12 @@ export default function App() {
               paddingBottom: "calc(28px * var(--s))",
             }}
           >
+            {/* Mobile-only open 3D garment stage window so the full-100svh WebGL canvas animates unclipped behind UI */}
+            <div
+              aria-hidden="true"
+              className="h-[54svh] min-h-[345px] max-h-[455px] shrink-0 sm:hidden"
+            />
+
             {/* LEFT COLUMN: 01–05 Product Rail + Monumental Vertical Word + Editorial Headline */}
             <div
               className="relative flex flex-col justify-between sm:flex-row sm:items-stretch"
@@ -744,14 +1000,10 @@ export default function App() {
                 initial={{ opacity: 0, x: -16 }}
                 animate={{ opacity: 1, x: 0 }}
                 transition={{ duration: 0.56, ease: SILKY_EASE }}
-                className="pointer-events-auto flex flex-row items-center justify-between sm:flex-col sm:items-start sm:justify-between"
-                style={{
-                  paddingTop: "calc(18px * var(--s))",
-                  paddingBottom: "calc(46px * var(--s))",
-                }}
+                className="pointer-events-auto flex flex-col items-stretch justify-between gap-4 pt-1 pb-1 sm:items-start sm:gap-0 sm:pt-[calc(18px*var(--s))] sm:pb-[calc(46px*var(--s))]"
               >
                 <div
-                  className="flex flex-row sm:flex-col"
+                  className="flex flex-row justify-between sm:flex-col sm:justify-start"
                   style={{ gap: "calc(10px * var(--s))" }}
                 >
                   {RAIL_ITEMS.map((item, idx) => {
@@ -779,10 +1031,10 @@ export default function App() {
                           {item.indexLabel}
                         </span>
                         <span
-                          className={`relative flex items-center justify-center overflow-hidden bg-[#1b1c22]/88 transition-opacity ${
+                          className={`relative flex items-center justify-center overflow-hidden bg-[#1e2027]/92 transition-opacity ${
                             isActive
                               ? "opacity-100"
-                              : "border border-white/15 opacity-82 group-hover:border-white/40 group-hover:opacity-100"
+                              : "border border-white/15 opacity-90 group-hover:border-white/40 group-hover:opacity-100"
                           }`}
                           style={{
                             width: "calc(54px * var(--s))",
@@ -795,7 +1047,7 @@ export default function App() {
                             <motion.span
                               layoutId="hero-rail-active"
                               transition={SNAPPY_SPRING}
-                              className="pointer-events-none absolute inset-0 ring-[1.6px] ring-inset ring-[#ff914d] shadow-[inset_0_0_16px_rgba(240,95,22,0.45)]"
+                              className="pointer-events-none absolute inset-0 ring-[1.6px] ring-inset ring-[#ff914d]"
                               style={{ borderRadius: "calc(9px * var(--s))" }}
                             />
                           )}
@@ -833,6 +1085,102 @@ export default function App() {
                     style={{ width: "calc(28px * var(--s))" }}
                     aria-hidden="true"
                   />
+                </div>
+
+                {/* Mobile-only Colour Selector directly below production thumbnails */}
+                <div className="flex flex-col gap-2.5 pt-2 sm:hidden">
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-[12px] font-medium text-white/70">
+                      Colour :
+                    </span>
+                    <div className="overflow-hidden">
+                      <AnimatePresence mode="wait">
+                        <motion.span
+                          key={activeColorway.id}
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -6 }}
+                          transition={{ duration: 0.2, ease: SILKY_EASE }}
+                          className="inline-block text-[13.5px] font-semibold text-white"
+                        >
+                          {activeColorway.name}
+                        </motion.span>
+                      </AnimatePresence>
+                    </div>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="Select garment colour"
+                    className="flex items-center gap-3.5"
+                  >
+                    {HOODIE_COLORWAYS.map((cw, idx) => {
+                      const selected = idx === activeColorIndex;
+                      return (
+                        <motion.button
+                          key={cw.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          aria-label={cw.name}
+                          title={cw.name}
+                          whileHover={{ scale: 1.12 }}
+                          whileTap={{ scale: 0.92 }}
+                          transition={TACTILE_SPRING}
+                          onClick={() => handleSelectColorway(idx)}
+                          className="ux-focus relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-full p-[3px]"
+                        >
+                          {selected ? (
+                            <motion.span
+                              layoutId="hero-color-ring-mobile"
+                              transition={SNAPPY_SPRING}
+                              className="pointer-events-none absolute inset-0 rounded-full ring-[1.8px] ring-white"
+                            />
+                          ) : (
+                            <span className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-white/25" />
+                          )}
+                          <span
+                            className="h-full w-full rounded-full"
+                            style={{ backgroundColor: cw.swatchHex }}
+                          />
+                        </motion.button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Mobile-only Horizontal Monumental Category Word below colour buttons */}
+                <div
+                  className="mt-3 select-none pt-2 sm:hidden"
+                  style={{ perspective: "900px" }}
+                >
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={activeProduct.verticalWord}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.25, ease: SILKY_EASE }}
+                    >
+                      <Text3DFlip
+                        as="div"
+                        className="font-display flex-nowrap whitespace-nowrap leading-[0.88] tracking-[0.04em] drop-shadow-[0_14px_34px_rgba(0,0,0,0.28)]"
+                        textClassName="text-white"
+                        flipTextClassName="text-[#ffd4b8]"
+                        rotateDirection="top"
+                        staggerDuration={0.03}
+                        staggerFrom="first"
+                        transition={{
+                          type: "spring",
+                          damping: 25,
+                          stiffness: 160,
+                        }}
+                        triggerOnMount
+                        style={{ fontSize: "clamp(42px, 14vw, 66px)" }}
+                      >
+                        {activeProduct.verticalWord}
+                      </Text3DFlip>
+                    </motion.div>
+                  </AnimatePresence>
                 </div>
               </motion.div>
 
@@ -940,48 +1288,46 @@ export default function App() {
 
               {/* Sub-column C: Editorial Headline, Copy, and Watch Lookbook CTA */}
               <div
-                className="pointer-events-auto flex flex-col justify-start"
-                style={{
-                  paddingTop: "calc(82px * var(--s))",
-                  paddingLeft: "calc(14px * var(--s))",
-                }}
+                className="pointer-events-auto flex flex-col justify-start pt-0 pl-0 sm:pt-[calc(82px*var(--s))] sm:pl-[calc(14px*var(--s))]"
               >
-                <AnimatePresence mode="wait">
-                  <motion.div
-                    key={activeProduct.id}
-                    initial={{ opacity: 0, y: 14 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -12 }}
-                    transition={{ duration: 0.34, ease: SILKY_EASE }}
-                  >
-                    <div
-                      className="font-semibold tracking-[0.28em] text-white/85"
-                      style={{ fontSize: "calc(11.5px * var(--s))" }}
+                <div className="order-2 mt-7 sm:order-1 sm:mt-0">
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={activeProduct.id}
+                      initial={{ opacity: 0, y: 14 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -12 }}
+                      transition={{ duration: 0.34, ease: SILKY_EASE }}
                     >
-                      {activeProduct.collectionTag}
-                    </div>
-                    <h1
-                      className="font-display m-0 font-normal leading-[1.0] tracking-[0.02em] text-white"
-                      style={{
-                        fontSize: "calc(54px * var(--s))",
-                        marginTop: "calc(12px * var(--s))",
-                      }}
-                    >
-                      <span className="block">{headlineLine1}</span>
-                      <span className="block">{headlineLine2}</span>
-                    </h1>
-                    <p
-                      className="m-0 leading-[1.58] text-white/78"
-                      style={{
-                        fontSize: "calc(13.5px * var(--s))",
-                        marginTop: "calc(16px * var(--s))",
-                        maxWidth: "calc(262px * var(--s))",
-                      }}
-                    >
-                      {activeProduct.description}
-                    </p>
-                  </motion.div>
-                </AnimatePresence>
+                      <div
+                        className="font-semibold tracking-[0.28em] text-white/85"
+                        style={{ fontSize: "calc(11.5px * var(--s))" }}
+                      >
+                        {activeProduct.collectionTag}
+                      </div>
+                      <h1
+                        className="font-display m-0 font-normal leading-[1.0] tracking-[0.02em] text-white"
+                        style={{
+                          fontSize: "calc(54px * var(--s))",
+                          marginTop: "calc(12px * var(--s))",
+                        }}
+                      >
+                        <span className="block">{headlineLine1}</span>
+                        <span className="block">{headlineLine2}</span>
+                      </h1>
+                      <p
+                        className="m-0 leading-[1.58] text-white/78"
+                        style={{
+                          fontSize: "calc(13.5px * var(--s))",
+                          marginTop: "calc(16px * var(--s))",
+                          maxWidth: "calc(262px * var(--s))",
+                        }}
+                      >
+                        {activeProduct.description}
+                      </p>
+                    </motion.div>
+                  </AnimatePresence>
+                </div>
 
                 {/* Watch Lookbook Glowing Play Button */}
                 <motion.button
@@ -990,9 +1336,8 @@ export default function App() {
                   whileTap={{ scale: 0.96 }}
                   transition={TACTILE_SPRING}
                   onClick={handleOpenLookbook}
-                  className="ux-focus group inline-flex w-fit cursor-pointer items-center bg-transparent text-left"
+                  className="ux-focus group order-1 mt-3 inline-flex w-fit cursor-pointer items-center bg-transparent text-left sm:order-2 sm:mt-[calc(30px*var(--s))]"
                   style={{
-                    marginTop: "calc(30px * var(--s))",
                     gap: "calc(16px * var(--s))",
                   }}
                 >
@@ -1109,6 +1454,8 @@ export default function App() {
           <BrandStorefront
             scrollContainerRef={scrollRootRef}
             activePage={activeStorefrontPage}
+            selectedProductPage={selectedProductPage}
+            activePolicyPage={activePolicyPage}
             cartCount={cartCount}
             cartPulseKey={cartPulseKey}
             wishlistIds={wishlistIds}
@@ -1116,13 +1463,30 @@ export default function App() {
             onSelectPage={handleSelectStorefrontPage}
             onReturnToHero={scrollToHero}
             onOpenSearch={() => setActiveOverlay("search")}
-            onOpenAccount={() => setActiveOverlay("account")}
+            onOpenAccount={() => {
+              setAccountInitialSection("menu");
+              setActiveOverlay("account");
+            }}
             onOpenCart={() => setActiveOverlay("cart")}
             onInspectProduct={(prod, cardSlotId) => {
               setInspectedCardSlotId(cardSlotId);
               setInspectedProduct(prod);
             }}
+            onOpenProductPage={handleOpenProductPage}
+            onCloseProductPage={handleCloseProductPage}
+            onOpenPolicyPage={handleOpenPolicyPage}
+            onClosePolicyPage={handleClosePolicyPage}
             onQuickAddToCart={handleAddCatalogProductToCart}
+            onBuyNowProduct={(prod, size, colorName, swatchHex, previewUrl) => {
+              handleAddCatalogProductToCart(
+                prod,
+                size,
+                colorName,
+                swatchHex,
+                previewUrl
+              );
+              setActiveOverlay("checkout");
+            }}
             onToggleWishlist={handleToggleProductWishlist}
           />
         </div>
@@ -1170,19 +1534,17 @@ export default function App() {
           onSelectHeroProduct={(idx) => handleSelectProduct(idx)}
           onSelectColorway={handleSelectColorway}
           onSelectCatalogProduct={(prod) => {
-            setInspectedCardSlotId(undefined);
-            setInspectedProduct(prod);
+            handleOpenProductPage(prod);
           }}
           onUpdateCartQty={handleUpdateCartQty}
           onRemoveCartItem={handleRemoveCartItem}
-          onClearCart={() => setCart([])}
-          onPlaceOrder={handlePlaceOrder}
-          onOpenAccountPage={() => setActiveOverlay("account")}
+          onProceedToCheckout={() => setActiveOverlay("checkout")}
         />
 
         {/* Login Modal (logged out) & Multi-Option Account Drawer (logged in) */}
         <AccountModalDrawer
           isOpen={activeOverlay === "account"}
+          initialSection={accountInitialSection}
           user={loggedInUser}
           orders={orders}
           wishlistIds={wishlistIds}
@@ -1230,8 +1592,7 @@ export default function App() {
           onSelectHeroProduct={(idx) => handleSelectProduct(idx)}
           onSelectColorway={handleSelectColorway}
           onSelectCatalogProduct={(prod) => {
-            setInspectedCardSlotId(undefined);
-            setInspectedProduct(prod);
+            handleOpenProductPage(prod);
           }}
           onToggleWishlist={handleToggleProductWishlist}
         />
@@ -1248,6 +1609,30 @@ export default function App() {
         onToggleWishlist={handleToggleProductWishlist}
         onAddToCart={handleAddCatalogProductToCart}
       />
+
+      {/* Full Multi-Section Checkout Modal mounted outside scrollRootRef */}
+      <CheckoutModal
+        isOpen={activeOverlay === "checkout"}
+        cart={cart}
+        thumbnails={thumbnails}
+        user={loggedInUser}
+        onClose={() => setActiveOverlay(null)}
+        onBackToCart={() => setActiveOverlay("cart")}
+        onCompleteOrder={handleCompleteCheckoutOrder}
+        onViewOrders={() => {
+          setAccountInitialSection("orders");
+          setActiveOverlay("account");
+        }}
+      />
+
+      {/* Minimal Interactive Preloader — waits until 3D Hero textures & fonts are fully loaded */}
+      {preloaderVisible && (
+        <StudioPreloader
+          progress={heroLoadPercent}
+          isHeroReady={heroPaintReady}
+          onComplete={handlePreloaderComplete}
+        />
+      )}
     </MotionConfig>
   );
 }

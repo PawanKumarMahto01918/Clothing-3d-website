@@ -34,9 +34,14 @@ export interface AuthUser {
 export interface PlacedOrder {
   id: string;
   placedAt: string;
-  status: "Confirmed · Express Dispatch";
+  status: string;
   total: number;
   items: CartItem[];
+  shippingAddress?: string;
+  paymentMethodLabel?: string;
+  deliveryMethodLabel?: string;
+  estimatedDelivery?: string;
+  discount?: number;
 }
 
 interface SavedAddress {
@@ -69,7 +74,7 @@ const PROMO_CODES = [
   },
 ];
 
-type DrawerSection =
+export type DrawerSection =
   | "menu"
   | "orders"
   | "wishlist"
@@ -79,6 +84,7 @@ type DrawerSection =
 
 interface AccountModalDrawerProps {
   isOpen: boolean;
+  initialSection?: DrawerSection;
   user: AuthUser | null;
   orders: PlacedOrder[];
   wishlistIds: string[];
@@ -96,6 +102,7 @@ interface AccountModalDrawerProps {
 
 export const AccountModalDrawer: React.FC<AccountModalDrawerProps> = ({
   isOpen,
+  initialSection = "menu",
   user,
   orders,
   wishlistIds,
@@ -142,11 +149,11 @@ export const AccountModalDrawer: React.FC<AccountModalDrawerProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setSection("menu");
+      setSection(initialSection);
       setAuthError("");
       setAddingAddress(false);
     }
-  }, [isOpen]);
+  }, [isOpen, initialSection]);
 
   useEffect(() => {
     if (user) {
@@ -288,7 +295,7 @@ export const AccountModalDrawer: React.FC<AccountModalDrawerProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2, ease: SILKY_EASE }}
-          className="fixed inset-0 z-[45] flex items-center justify-center bg-black/68 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[65] flex items-center justify-center bg-black/68 p-4 backdrop-blur-xs"
           onClick={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
@@ -400,7 +407,7 @@ export const AccountModalDrawer: React.FC<AccountModalDrawerProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2, ease: SILKY_EASE }}
-          className="fixed inset-0 z-[40] flex justify-end bg-black/55 backdrop-blur-[2px]"
+          className="fixed inset-0 z-[60] flex justify-end bg-black/55 backdrop-blur-[2px]"
           onClick={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
@@ -682,6 +689,43 @@ export const AccountModalDrawer: React.FC<AccountModalDrawerProps> = ({
                             </div>
                           ))}
                         </div>
+                        {(order.estimatedDelivery ||
+                          order.paymentMethodLabel ||
+                          order.shippingAddress) && (
+                          <div className="space-y-1 border-t border-black/[0.06] bg-[#faf9f6] px-4 py-3 text-[11px] text-[#585b63]">
+                            {order.estimatedDelivery && (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#6d7079]">
+                                  {order.deliveryMethodLabel || "Delivery"}
+                                </span>
+                                <span className="font-semibold text-[#111216]">
+                                  Est. {order.estimatedDelivery}
+                                </span>
+                              </div>
+                            )}
+                            {order.paymentMethodLabel && (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#6d7079]">Payment</span>
+                                <span className="font-medium text-[#111216]">
+                                  {order.paymentMethodLabel}
+                                </span>
+                              </div>
+                            )}
+                            {order.discount && order.discount > 0 ? (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#6d7079]">Savings</span>
+                                <span className="tabular-nums font-semibold text-emerald-700">
+                                  −{formatInr(order.discount)}
+                                </span>
+                              </div>
+                            ) : null}
+                            {order.shippingAddress && (
+                              <p className="pt-1 leading-relaxed text-[#6d7079]">
+                                {order.shippingAddress}
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ))
                   )}

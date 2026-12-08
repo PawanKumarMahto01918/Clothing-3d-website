@@ -36,7 +36,7 @@ body,
   width: 100%;
   height: 100svh;
   overflow-y: auto;
-  overflow-x: hidden;
+  overflow-x: clip;
   background-color: #0d0e13;
 }
 
@@ -156,10 +156,15 @@ body,
 }
 
 @media (max-width: 639px) {
-  html,
+  html {
+    overflow-x: clip;
+    overflow-y: auto;
+    height: auto;
+    min-height: 100%;
+  }
   body,
   #root {
-    overflow-y: auto;
+    overflow: visible;
     height: auto;
     min-height: 100%;
   }
@@ -173,12 +178,15 @@ body,
     overflow: hidden;
   }
   .urbanx-webgl-mount {
-    position: relative;
-    inset: auto;
-    z-index: 4;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 3;
     width: 100%;
-    height: 360px;
-    margin: 4px 0;
+    height: 100svh;
+    margin: 0;
+    touch-action: pan-y;
   }
 }
 

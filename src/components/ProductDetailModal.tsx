@@ -111,7 +111,7 @@ const ProductDetailModalContent: React.FC<ProductDetailModalContentProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`${product.name} details`}
-      className="fixed inset-0 z-[45]"
+      className="fixed inset-0 z-[60]"
     >
       {/* 1. Backdrop Layer (z-40) synced with SHARED_MODAL_SPRING duration */}
       <motion.div

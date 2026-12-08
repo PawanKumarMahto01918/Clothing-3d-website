@@ -128,8 +128,8 @@ export const PurchaseColumn: React.FC<PurchaseColumnProps> = ({
           </AnimatePresence>
         </div>
 
-        {/* Colour Selector */}
-        <div style={{ marginTop: "calc(18px * var(--s))" }}>
+        {/* Colour Selector (desktop only — mobile renders below hero product thumbnails) */}
+        <div className="hidden sm:block" style={{ marginTop: "calc(18px * var(--s))" }}>
           <div
             className="font-medium text-white/70"
             style={{ fontSize: "calc(12px * var(--s))" }}
@@ -463,7 +463,7 @@ export const PurchaseColumn: React.FC<PurchaseColumnProps> = ({
             transition={TACTILE_SPRING}
             onClick={() => onSelectProduct(nextOneIdx)}
             aria-label={`Preview ${nextOne.shortTitle}`}
-            className="ux-focus group relative flex aspect-square cursor-pointer items-center justify-center overflow-hidden border border-white/10 bg-[#23252c]/92 transition-colors hover:border-white/35"
+            className="ux-focus group relative flex aspect-square cursor-pointer items-center justify-center overflow-hidden border border-white/12 bg-[#23252c]/92 transition-colors hover:border-white/35"
             style={{
               borderRadius: "calc(14px * var(--s))",
               padding: "calc(10px * var(--s))",
@@ -494,7 +494,7 @@ export const PurchaseColumn: React.FC<PurchaseColumnProps> = ({
             transition={TACTILE_SPRING}
             onClick={() => onSelectProduct(nextTwoIdx)}
             aria-label={`Preview ${nextTwo.shortTitle}`}
-            className="ux-focus group relative flex aspect-square cursor-pointer items-center justify-center overflow-hidden border border-white/10 bg-[#23252c]/92 transition-colors hover:border-white/35"
+            className="ux-focus group relative flex aspect-square cursor-pointer items-center justify-center overflow-hidden border border-white/12 bg-[#23252c]/92 transition-colors hover:border-white/35"
             style={{
               borderRadius: "calc(14px * var(--s))",
               padding: "calc(10px * var(--s))",

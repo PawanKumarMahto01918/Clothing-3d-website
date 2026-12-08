@@ -9,7 +9,7 @@ import {
   type HoodieCustomization,
 } from "../config/hoodies";
 import { CATALOG_PRODUCTS, type CatalogProduct } from "../config/catalog";
-import type { HoodieCameraPreset } from "../three/HoodieStage";
+import type { GarmentCameraPreset } from "../three/GarmentStage";
 import {
   SILKY_EASE,
   SNAPPY_SPRING,
@@ -33,6 +33,7 @@ export interface CartItem {
 
 export type ActiveOverlay =
   | "cart"
+  | "checkout"
   | "search"
   | "account"
   | "customise"
@@ -41,7 +42,7 @@ export type ActiveOverlay =
 interface UrbanxOverlaysProps {
   activeOverlay: ActiveOverlay;
   lookbookOpen: boolean;
-  activeCameraPreset: HoodieCameraPreset;
+  activeCameraPreset: GarmentCameraPreset;
   activeColorway: HoodieColorway;
   customization: HoodieCustomization;
   cart: CartItem[];
@@ -49,16 +50,14 @@ interface UrbanxOverlaysProps {
   thumbnails: Record<string, string>;
   onCloseOverlay: () => void;
   onCloseLookbook: () => void;
-  onSelectCameraPreset: (preset: HoodieCameraPreset) => void;
+  onSelectCameraPreset: (preset: GarmentCameraPreset) => void;
   onUpdateCustomization: (next: HoodieCustomization) => void;
   onSelectHeroProduct: (productIndex: number) => void;
   onSelectColorway: (index: number) => void;
   onSelectCatalogProduct: (product: CatalogProduct) => void;
   onUpdateCartQty: (key: string, delta: number) => void;
   onRemoveCartItem: (key: string) => void;
-  onClearCart: () => void;
-  onPlaceOrder: (orderRef: string, items: CartItem[], total: number) => void;
-  onOpenAccountPage: () => void;
+  onProceedToCheckout: () => void;
 }
 
 export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
@@ -68,27 +67,22 @@ export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
   activeColorway,
   customization,
   cart,
-  wishlistIds,
   thumbnails,
   onCloseOverlay,
   onCloseLookbook,
   onSelectCameraPreset,
   onUpdateCustomization,
   onSelectHeroProduct,
-  onSelectColorway,
   onSelectCatalogProduct,
   onUpdateCartQty,
   onRemoveCartItem,
-  onClearCart,
-  onPlaceOrder,
-  onOpenAccountPage,
+  onProceedToCheckout,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
-  const [orderRef, setOrderRef] = useState<string | null>(null);
 
   const subtotal = cart.reduce((acc, item) => acc + item.price * item.qty, 0);
-  const freeShippingRemaining = Math.max(0, 5000 - subtotal);
-  const shippingProgress = Math.min(1, subtotal / 5000);
+  const freeShippingRemaining = Math.max(0, 2999 - subtotal);
+  const shippingProgress = Math.min(1, subtotal / 2999);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -115,14 +109,6 @@ export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
     );
   }).slice(0, 24);
 
-  const handleCheckout = () => {
-    if (cart.length === 0) return;
-    const code = `PC-${Math.floor(100000 + Math.random() * 900000)}`;
-    onPlaceOrder(code, [...cart], subtotal);
-    setOrderRef(code);
-    onClearCart();
-  };
-
   return (
     <>
       {/* 1. LOOKBOOK 3D TURNTABLE BAR (Non-occluding bottom center control dock) */}
@@ -136,47 +122,49 @@ export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.96 }}
             transition={SOFT_SPRING}
-            className="fixed bottom-5 left-1/2 z-[25] flex -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-full border border-white/20 bg-[#121318]/94 px-2.5 py-1.5 shadow-2xl"
+            className="fixed bottom-4 left-3 right-3 z-[25] flex items-center justify-between gap-1.5 rounded-full border border-white/20 bg-[#121318]/95 px-2 py-1.5 shadow-2xl backdrop-blur-md sm:bottom-5 sm:left-1/2 sm:right-auto sm:w-auto sm:-translate-x-1/2 sm:justify-center sm:px-2.5"
           >
-            {(
-              [
-                { id: "hero", label: "Hero 3/4" },
-                { id: "sleeve", label: "Sleeve Detail" },
-                { id: "back", label: "Back Print" },
-                { id: "spin", label: "360° Turntable" },
-              ] as const
-            ).map((item) => {
-              const active = activeCameraPreset === item.id;
-              return (
-                <motion.button
-                  key={item.id}
-                  type="button"
-                  whileTap={{ scale: 0.95 }}
-                  onClick={() => onSelectCameraPreset(item.id)}
-                  className={`ux-focus relative cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-[12px] font-semibold transition-colors ${
-                    active
-                      ? "text-[#121318]"
-                      : "text-white/80 hover:text-white"
-                  }`}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="lookbook-cam-pill"
-                      transition={SNAPPY_SPRING}
-                      className="absolute inset-0 rounded-full bg-white"
-                    />
-                  )}
-                  <span className="relative z-10">{item.label}</span>
-                </motion.button>
-              );
-            })}
+            <div className="ux-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto sm:flex-none sm:gap-1.5 sm:overflow-visible">
+              {(
+                [
+                  { id: "hero", label: "Hero 3/4" },
+                  { id: "sleeve", label: "Sleeve Detail" },
+                  { id: "back", label: "Back Print" },
+                  { id: "spin", label: "360° Turntable" },
+                ] as const
+              ).map((item) => {
+                const active = activeCameraPreset === item.id;
+                return (
+                  <motion.button
+                    key={item.id}
+                    type="button"
+                    whileTap={{ scale: 0.95 }}
+                    onClick={() => onSelectCameraPreset(item.id)}
+                    className={`ux-focus relative shrink-0 cursor-pointer whitespace-nowrap rounded-full px-3 py-1.5 text-[11.5px] font-semibold transition-colors sm:px-3.5 sm:text-[12px] ${
+                      active
+                        ? "text-[#121318]"
+                        : "text-white/80 hover:text-white"
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="lookbook-cam-pill"
+                        transition={SNAPPY_SPRING}
+                        className="absolute inset-0 rounded-full bg-white"
+                      />
+                    )}
+                    <span className="relative z-10">{item.label}</span>
+                  </motion.button>
+                );
+              })}
+            </div>
             <motion.button
               type="button"
               whileHover={{ scale: 1.08 }}
               whileTap={{ scale: 0.92 }}
               onClick={onCloseLookbook}
               aria-label="Close lookbook controls"
-              className="ux-focus ml-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-white/10 text-white hover:bg-white/20"
+              className="ux-focus ml-0.5 flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-white/10 text-white hover:bg-white/20 sm:ml-1"
             >
               ✕
             </motion.button>
@@ -196,7 +184,7 @@ export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.22, ease: SILKY_EASE }}
-            className="fixed inset-0 z-[35] flex justify-end bg-black/52"
+            className="fixed inset-0 z-[60] flex justify-end bg-black/52"
             onClick={(e) => {
               if (e.target === e.currentTarget) onCloseOverlay();
             }}
@@ -405,7 +393,7 @@ export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.22, ease: SILKY_EASE }}
-            className="fixed inset-0 z-[35] flex justify-end bg-black/55"
+            className="fixed inset-0 z-[60] flex justify-end bg-black/55"
             onClick={(e) => {
               if (e.target === e.currentTarget) onCloseOverlay();
             }}
@@ -425,10 +413,10 @@ export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
                     </h2>
                     <p className="m-0 mt-0.5 text-[12px] text-white/60">
                       {freeShippingRemaining === 0
-                        ? "Complimentary Express Delivery unlocked"
+                        ? "Complimentary Standard Delivery unlocked"
                         : `Add ${formatInr(
                             freeShippingRemaining
-                          )} more for complimentary express delivery`}
+                          )} more for complimentary standard delivery`}
                     </p>
                   </div>
                   <motion.button
@@ -460,53 +448,7 @@ export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
 
               <div className="ux-scroll flex-1 overflow-y-auto px-6 py-4">
                 <AnimatePresence mode="wait">
-                  {orderRef ? (
-                    <motion.div
-                      key="order-confirmed"
-                      initial={{ opacity: 0, y: 12, scale: 0.97 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -8 }}
-                      transition={{ duration: 0.3, ease: SILKY_EASE }}
-                      className="rounded-xl border border-white/15 bg-white/[0.05] p-5"
-                    >
-                      <div className="text-[12px] font-semibold text-emerald-400">
-                        Order Confirmed · #{orderRef}
-                      </div>
-                      <h3 className="font-display m-0 mt-1.5 text-[18px] font-bold">
-                        PREPARING YOUR ORDER
-                      </h3>
-                      <p className="m-0 mt-2 text-[13px] leading-relaxed text-white/70">
-                        Your PEHNAWA COLLECTIONS order has been reserved in our
-                        studio fulfillment queue. Dispatch tracking will arrive
-                        shortly.
-                      </p>
-                      <div className="mt-4 flex flex-wrap items-center gap-2.5">
-                        <motion.button
-                          type="button"
-                          whileTap={{ scale: 0.96 }}
-                          onClick={() => {
-                            setOrderRef(null);
-                            onCloseOverlay();
-                            onOpenAccountPage();
-                          }}
-                          className="ux-focus cursor-pointer rounded-full bg-[#f05f16] px-5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#ff7226]"
-                        >
-                          View in My Account
-                        </motion.button>
-                        <motion.button
-                          type="button"
-                          whileTap={{ scale: 0.96 }}
-                          onClick={() => {
-                            setOrderRef(null);
-                            onCloseOverlay();
-                          }}
-                          className="ux-focus cursor-pointer rounded-full bg-white px-5 py-2 text-[13px] font-semibold text-[#121318]"
-                        >
-                          Continue Shopping
-                        </motion.button>
-                      </div>
-                    </motion.div>
-                  ) : cart.length === 0 ? (
+                  {cart.length === 0 ? (
                     <motion.div
                       key="empty-bag"
                       initial={{ opacity: 0 }}
@@ -626,7 +568,7 @@ export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
                 </AnimatePresence>
               </div>
 
-              {cart.length > 0 && !orderRef && (
+              {cart.length > 0 && (
                 <div className="border-t border-white/12 bg-black/25 px-6 py-5">
                   <div className="flex items-center justify-between text-[14px]">
                     <span className="text-white/70">Subtotal</span>
@@ -634,16 +576,19 @@ export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
                       {formatInr(subtotal)}
                     </span>
                   </div>
+                  <p className="mt-1 text-[11px] text-white/45">
+                    Promo codes, shipping &amp; payment options at checkout
+                  </p>
                   <motion.button
                     type="button"
                     whileHover={{ scale: 1.015 }}
                     whileTap={{ scale: 0.97 }}
                     transition={TACTILE_SPRING}
-                    onClick={handleCheckout}
+                    onClick={onProceedToCheckout}
                     className="ux-focus mt-4 w-full cursor-pointer rounded-full py-3 text-[13.5px] font-semibold text-white"
                     style={{ backgroundColor: activeColorway.accentHex }}
                   >
-                    Checkout Now
+                    Proceed to Checkout
                   </motion.button>
                 </div>
               )}
@@ -664,7 +609,7 @@ export const UrbanxOverlays: React.FC<UrbanxOverlaysProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2, ease: SILKY_EASE }}
-            className="fixed inset-0 z-[35] flex items-start justify-center bg-black/62 px-4 pt-16"
+            className="fixed inset-0 z-[60] flex items-start justify-center bg-black/62 px-4 pt-16"
             onClick={(e) => {
               if (e.target === e.currentTarget) onCloseOverlay();
             }}

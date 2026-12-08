@@ -9,11 +9,13 @@ import {
   Heart,
   Mail,
   MapPin,
+  Menu,
   Plus,
   Search,
   ShoppingBag,
   Tag,
   User,
+  X,
 } from "lucide-react";
 import {
   AnimatePresence,
@@ -22,6 +24,14 @@ import {
   useSpring,
 } from "motion/react";
 import { SmoothImage } from "./SmoothImage";
+import { Gallery, coverflow } from "./CoverflowGallery";
+import { ProductDetailPage } from "./ProductDetailPage";
+import {
+  POLICY_TABS,
+  PolicyPage,
+  STORE_INFO,
+  type PolicyPageId,
+} from "./PolicyPage";
 import {
   ALL_DRESS_CATEGORIES,
   BRAND_HOUSES,
@@ -50,6 +60,8 @@ import {
 interface BrandStorefrontProps {
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   activePage: StorefrontPageId;
+  selectedProductPage: CatalogProduct | null;
+  activePolicyPage: PolicyPageId | null;
   cartCount: number;
   cartPulseKey: number;
   wishlistIds: string[];
@@ -60,7 +72,18 @@ interface BrandStorefrontProps {
   onOpenAccount: () => void;
   onOpenCart: () => void;
   onInspectProduct: (product: CatalogProduct, cardSlotId?: string) => void;
+  onOpenProductPage: (product: CatalogProduct) => void;
+  onCloseProductPage: () => void;
+  onOpenPolicyPage: (policy: PolicyPageId) => void;
+  onClosePolicyPage: () => void;
   onQuickAddToCart: (
+    product: CatalogProduct,
+    size: string,
+    colorName: string,
+    swatchHex: string,
+    previewImageUrl?: string
+  ) => void;
+  onBuyNowProduct: (
     product: CatalogProduct,
     size: string,
     colorName: string,
@@ -356,69 +379,11 @@ const HorizontalCarousel: React.FC<{
   );
 };
 
-/* Clean Static Full-Bleed Promotional Campaign Banner (No Scroll Parallax, No Shadow/Gradient) */
-const FestiveEditorialBanner: React.FC<{
-  onShopOffers: () => void;
-  onSelectEthnic: () => void;
-}> = ({ onShopOffers, onSelectEthnic }) => {
-  return (
-    <div className="group relative min-h-[420px] w-full overflow-hidden rounded-2xl bg-[#111216] lg:min-h-[490px]">
-      <SmoothImage
-        src={EDITORIAL_IMAGES.promoCampaignBanner}
-        alt="PEHNAWA COLLECTIONS Grand Season Promotion"
-        wrapperClassName="!absolute inset-0"
-        className="h-full w-full object-cover object-right"
-      />
-
-      {/* Promotional Typography & CTAs anchored cleanly in the uncluttered dark stone left half */}
-      <div className="relative z-10 flex min-h-[420px] max-w-xl flex-col justify-between p-7 sm:p-10 lg:min-h-[490px] lg:max-w-[50%] lg:p-12">
-        <div className="inline-flex w-fit items-center gap-2 rounded-full border border-[#ff8e4f]/40 bg-[#f05f16]/15 px-3.5 py-1.5 text-[11px] font-bold tracking-[0.14em] text-[#ff9457] uppercase">
-          <Tag className="h-3.5 w-3.5" />
-          <span>Grand Season Promotion · Up to 40% Off</span>
-        </div>
-
-        <div className="my-auto py-6">
-          <h2 className="font-display text-3xl leading-[1.04] font-normal text-white sm:text-4xl lg:text-[46px] [text-wrap:balance]">
-            Branded Drops &amp; Festive Couture
-          </h2>
-          <p className="mt-4 max-w-md text-sm leading-relaxed text-white/75">
-            Save on Nike, Adidas, Puma, Levi&apos;s, Zara &amp; Manyavar
-            essentials—plus take an extra 15% off 2+ items with code{" "}
-            <span className="font-mono font-bold text-white">PEHNAWA15</span>.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap gap-3">
-          <motion.button
-            whileHover={{ x: 3 }}
-            whileTap={{ scale: 0.96 }}
-            transition={TACTILE_SPRING}
-            type="button"
-            onClick={onShopOffers}
-            className="ux-focus inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#f05f16] px-6 py-3 text-xs font-semibold text-white transition-colors hover:bg-[#ff7226]"
-          >
-            <span>Shop All Offers</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </motion.button>
-          <motion.button
-            whileHover={{ y: -1 }}
-            whileTap={{ scale: 0.96 }}
-            transition={TACTILE_SPRING}
-            type="button"
-            onClick={onSelectEthnic}
-            className="ux-focus inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/35 bg-white/10 px-6 py-3 text-xs font-semibold text-white backdrop-blur-xs transition-colors hover:border-white hover:bg-white hover:text-[#111216]"
-          >
-            <span>Ethnic &amp; Festive</span>
-          </motion.button>
-        </div>
-      </div>
-    </div>
-  );
-};
-
 export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
   scrollContainerRef,
   activePage,
+  selectedProductPage,
+  activePolicyPage,
   cartCount,
   cartPulseKey,
   wishlistIds,
@@ -428,8 +393,12 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
   onOpenSearch,
   onOpenAccount,
   onOpenCart,
-  onInspectProduct,
+  onOpenProductPage,
+  onCloseProductPage,
+  onOpenPolicyPage,
+  onClosePolicyPage,
   onQuickAddToCart,
+  onBuyNowProduct,
   onToggleWishlist,
 }) => {
   const userFirstName = loggedInUserName?.trim().split(/\s+/)[0] || null;
@@ -452,9 +421,25 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
   const [newsletterState, setNewsletterState] = useState<
     "idle" | "error" | "subscribed"
   >("idle");
-  const [activePolicy, setActivePolicy] = useState<
-    "shipping" | "returns" | "care" | "privacy" | null
-  >(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Close mobile hamburger menu on resize to desktop or Escape key
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth >= 1024) setMobileMenuOpen(false);
+    };
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mobileMenuOpen]);
 
   // Smooth spring scroll progress bar tied directly to the page scroll container
   const { scrollYProgress } = useScroll({
@@ -476,12 +461,19 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
 
   // Auto-advance editorial campaign carousel on Overview page
   useEffect(() => {
-    if (activePage !== "overview" || carouselPaused) return;
+    if (
+      activePage !== "overview" ||
+      carouselPaused ||
+      selectedProductPage ||
+      activePolicyPage
+    ) {
+      return;
+    }
     const timer = window.setInterval(() => {
       setSlideIdx((prev) => (prev + 1) % CAMPAIGN_SLIDES.length);
     }, 5200);
     return () => window.clearInterval(timer);
-  }, [activePage, carouselPaused]);
+  }, [activePage, carouselPaused, selectedProductPage, activePolicyPage]);
 
   const currentPageMeta =
     STOREFRONT_PAGES.find((p) => p.id === activePage) ?? STOREFRONT_PAGES[0];
@@ -509,10 +501,13 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
   };
 
   const handlePageSwitch = (nextPage: StorefrontPageId) => {
+    setMobileMenuOpen(false);
     setSelectedCategoryFilter("all");
     setSelectedBrandFilter("all");
     setSelectedDeptFilter("all");
     setOffersOnly(false);
+    onCloseProductPage();
+    onClosePolicyPage();
     onSelectPage(nextPage);
   };
 
@@ -521,6 +516,8 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
     setSelectedDeptFilter("all");
     setSelectedCategoryFilter("all");
     setOffersOnly(false);
+    onCloseProductPage();
+    onClosePolicyPage();
     onSelectPage("overview");
     scrollToLightGrid();
   };
@@ -530,6 +527,8 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
     setSelectedDeptFilter("all");
     setSelectedBrandFilter("all");
     setSelectedCategoryFilter("all");
+    onCloseProductPage();
+    onClosePolicyPage();
     onSelectPage("overview");
     scrollToLightGrid();
   };
@@ -612,6 +611,32 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
     ].filter((x): x is CatalogProduct => Boolean(x));
   }, []);
 
+  const coverflowGalleryItems = useMemo(() => {
+    const picked: CatalogProduct[] = [];
+    const seenBrands = new Set<string>();
+    const seenIds = new Set<string>();
+
+    // First pass: pick one flagship look from each brand house
+    for (const p of CATALOG_PRODUCTS) {
+      if (!seenBrands.has(p.brandLine) && p.imageFit !== "contain") {
+        picked.push(p);
+        seenBrands.add(p.brandLine);
+        seenIds.add(p.id);
+      }
+    }
+
+    // Second pass: top up to 11 varied editorial styles across departments
+    for (const p of CATALOG_PRODUCTS) {
+      if (picked.length >= 11) break;
+      if (!seenIds.has(p.id)) {
+        picked.push(p);
+        seenIds.add(p.id);
+      }
+    }
+
+    return picked;
+  }, []);
+
   const overviewGridProducts = useMemo(() => {
     const isUnfilteredOverview =
       activePage === "overview" &&
@@ -652,29 +677,56 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
       aria-label="PEHNAWA COLLECTIONS Fashion Storefront"
       className="relative w-full bg-[#f8f7f4] text-[#111216]"
     >
-      {/* Sticky Crisp Light Navigation Bar with Live Framer Motion Scroll Progress Hairline */}
-      <div className="sticky top-0 z-[20] border-b border-black/[0.08] bg-[#f8f7f4]/94 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-[1400px] items-center justify-between gap-4 px-4 sm:px-8 lg:px-12">
-          <motion.button
-            type="button"
-            whileHover={{ y: -1 }}
-            whileTap={{ scale: 0.96 }}
-            transition={TACTILE_SPRING}
-            onClick={onReturnToHero}
-            className="ux-focus inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap text-xs font-semibold text-[#111216] transition-opacity hover:opacity-75"
-          >
-            <ArrowUp className="h-3.5 w-3.5 text-[#f05f16]" />
-            <span className="font-display tracking-[0.06em]">
-              PEHNAWA COLLECTIONS
-            </span>
-          </motion.button>
+      {/* Sticky Crisp Light Navigation Bar — pinned cleanly at top:0 on mobile, tablet & desktop */}
+      <div className="sticky top-0 z-[40] w-full border-b border-black/[0.08] bg-[#f8f7f4]/96 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-[1400px] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-8 lg:px-12">
+          {/* Left: Mobile Hamburger + Brand Return Button */}
+          <div className="flex min-w-0 items-center gap-2">
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.92 }}
+              transition={TACTILE_SPRING}
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+              aria-expanded={mobileMenuOpen}
+              className="ux-focus flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-black/12 bg-white text-[#111216] transition-colors hover:border-[#111216] lg:hidden"
+            >
+              {mobileMenuOpen ? (
+                <X className="h-4 w-4" />
+              ) : (
+                <Menu className="h-4 w-4" />
+              )}
+            </motion.button>
 
+            <motion.button
+              type="button"
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              transition={TACTILE_SPRING}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onReturnToHero();
+              }}
+              className="ux-focus inline-flex min-w-0 shrink cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-[#111216] transition-opacity hover:opacity-75 sm:gap-2"
+            >
+              <ArrowUp className="h-3.5 w-3.5 shrink-0 text-[#f05f16]" />
+              <span className="font-display tracking-[0.06em]">
+                PEHNAWA
+                <span className="hidden sm:inline"> COLLECTIONS</span>
+              </span>
+            </motion.button>
+          </div>
+
+          {/* Center: Desktop Department Tabs */}
           <nav
             aria-label="Storefront departments"
-            className="ux-no-scrollbar flex items-center gap-1 overflow-x-auto py-1"
+            className="ux-no-scrollbar hidden items-center gap-1 overflow-x-auto py-1 lg:flex"
           >
             {STOREFRONT_PAGES.map((page) => {
-              const active = page.id === activePage;
+              const active =
+                !selectedProductPage &&
+                !activePolicyPage &&
+                page.id === activePage;
               return (
                 <motion.button
                   key={page.id}
@@ -700,13 +752,17 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
             })}
           </nav>
 
-          <div className="flex shrink-0 items-center gap-2">
+          {/* Right: Search, Account, Cart */}
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <motion.button
               type="button"
               whileHover={{ scale: 1.06 }}
               whileTap={{ scale: 0.92 }}
               transition={TACTILE_SPRING}
-              onClick={onOpenSearch}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onOpenSearch();
+              }}
               aria-label="Search catalog"
               className="ux-focus flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-black/10 bg-white text-[#111216] transition-colors hover:border-[#111216]"
             >
@@ -717,9 +773,14 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
               whileHover={{ scale: 1.04 }}
               whileTap={{ scale: 0.94 }}
               transition={TACTILE_SPRING}
-              onClick={onOpenAccount}
-              aria-label={userFirstName ? `Account (${userFirstName})` : "Sign In"}
-              className={`ux-focus inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold transition-colors ${
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onOpenAccount();
+              }}
+              aria-label={
+                userFirstName ? `Account (${userFirstName})` : "Sign In"
+              }
+              className={`ux-focus inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-xs font-semibold transition-colors sm:px-3 ${
                 userFirstName
                   ? "border-[#111216] bg-[#111216] text-white hover:bg-[#23252c]"
                   : "border-black/10 bg-white text-[#111216] hover:border-[#111216]"
@@ -743,7 +804,10 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
               key={cartPulseKey}
               data-urbanx-cart-target="true"
               type="button"
-              onClick={onOpenCart}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onOpenCart();
+              }}
               whileHover={{ scale: 1.04 }}
               whileTap={{ scale: 0.94 }}
               initial={cartPulseKey > 0 ? { scale: 1 } : false}
@@ -751,7 +815,7 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
                 cartPulseKey > 0 ? { scale: [1, 1.09, 1] } : { scale: 1 }
               }
               transition={{ duration: 0.26, ease: SILKY_EASE }}
-              className="ux-focus inline-flex h-9 cursor-pointer items-center gap-2 whitespace-nowrap rounded-full bg-[#f05f16] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#ff7226]"
+              className="ux-focus inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-[#f05f16] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#ff7226] sm:gap-2 sm:px-4"
             >
               <ShoppingBag className="h-3.5 w-3.5" />
               <span className="tabular-nums">{cartCount}</span>
@@ -768,6 +832,96 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
           }}
           className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] bg-[#f05f16]"
         />
+
+        {/* Mobile Hamburger Navigation Dropdown anchored directly beneath the sticky top bar */}
+        <AnimatePresence>
+          {mobileMenuOpen && (
+            <>
+              <motion.div
+                key="mobile-nav-backdrop"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2, ease: SILKY_EASE }}
+                onClick={() => setMobileMenuOpen(false)}
+                className="fixed inset-x-0 top-14 bottom-0 z-[38] bg-black/45 backdrop-blur-[2px] lg:hidden"
+              />
+              <motion.div
+                key="mobile-nav-drawer"
+                initial={{ opacity: 0, y: -12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={{ duration: 0.22, ease: SILKY_EASE }}
+                className="absolute top-full right-0 left-0 z-[45] max-h-[calc(100svh-3.5rem)] overflow-y-auto border-b border-black/10 bg-[#f8f7f4] px-4 pt-4 pb-6 shadow-2xl sm:px-6 lg:hidden"
+              >
+                <div className="text-[10.5px] font-semibold tracking-[0.16em] text-[#6d7079] uppercase">
+                  Departments
+                </div>
+
+                <nav
+                  aria-label="Mobile storefront departments"
+                  className="mt-2.5 space-y-1"
+                >
+                  {STOREFRONT_PAGES.map((page) => {
+                    const active =
+                      !selectedProductPage &&
+                      !activePolicyPage &&
+                      page.id === activePage;
+                    return (
+                      <button
+                        key={page.id}
+                        type="button"
+                        onClick={() => handlePageSwitch(page.id)}
+                        className={`ux-focus flex min-h-[44px] w-full cursor-pointer items-center justify-between rounded-xl px-4 text-left text-sm font-medium transition-colors ${
+                          active
+                            ? "bg-[#111216] font-semibold text-white"
+                            : "bg-white text-[#111216] hover:bg-black/[0.04]"
+                        }`}
+                      >
+                        <span>{page.navLabel}</span>
+                        <ArrowRight
+                          className={`h-3.5 w-3.5 ${
+                            active ? "text-[#f05f16]" : "text-[#8a8d96]"
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </nav>
+
+                <div className="mt-4 grid grid-cols-2 gap-2 border-t border-black/10 pt-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onReturnToHero();
+                    }}
+                    className="ux-focus inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-black/12 bg-white text-xs font-semibold text-[#111216]"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5 text-[#f05f16]" />
+                    <span>3D Hero Studio</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onOpenAccount();
+                    }}
+                    className="ux-focus inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-black/12 bg-white text-xs font-semibold text-[#111216]"
+                  >
+                    <User className="h-3.5 w-3.5 text-[#f05f16]" />
+                    <span>{userFirstName ? userFirstName : "Sign In"}</span>
+                  </button>
+                </div>
+
+                <div className="mt-4 flex items-start gap-2 text-[11px] leading-relaxed text-[#6d7079]">
+                  <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#f05f16]" />
+                  <span>{STORE_INFO.fullAddress}</span>
+                </div>
+              </motion.div>
+            </>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* Animated Minimalist Brand & Offer Marquee Strip */}
@@ -805,7 +959,13 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
       {/* Main Page View (Pure opacity transition — zero vertical shift) */}
       <AnimatePresence mode="wait">
         <motion.div
-          key={activePage}
+          key={
+            selectedProductPage
+              ? `product-${selectedProductPage.id}`
+              : activePolicyPage
+                ? `policy-${activePolicyPage}`
+                : activePage
+          }
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -813,9 +973,33 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
           className="mx-auto max-w-[1400px] px-4 py-10 sm:px-8 sm:py-14 lg:px-12"
         >
           {/* ========================================================== */}
-          {/* OVERVIEW PAGE: CAMPAIGN + OFFERS + BRANDS + CAROUSELS + GRID */}
+          {/* COMPLETE DEDICATED PRODUCT DETAIL PAGE                     */}
           {/* ========================================================== */}
-          {activePage === "overview" && (
+          {selectedProductPage ? (
+            <ProductDetailPage
+              product={selectedProductPage}
+              previousPageLabel={currentPageMeta.navLabel}
+              wishlistIds={wishlistIds}
+              onBack={onCloseProductPage}
+              onNavigateDepartment={handlePageSwitch}
+              onSelectProduct={onOpenProductPage}
+              onToggleWishlist={onToggleWishlist}
+              onAddToCart={onQuickAddToCart}
+              onBuyNow={onBuyNowProduct}
+            />
+          ) : activePolicyPage ? (
+            <PolicyPage
+              activePolicy={activePolicyPage}
+              previousPageLabel={currentPageMeta.navLabel}
+              onSelectPolicy={onOpenPolicyPage}
+              onBack={onClosePolicyPage}
+            />
+          ) : (
+            <>
+              {/* ========================================================== */}
+              {/* OVERVIEW PAGE: CAMPAIGN + OFFERS + BRANDS + CAROUSELS + GRID */}
+              {/* ========================================================== */}
+              {activePage === "overview" && (
             <div className="space-y-16 sm:space-y-20">
               {/* CAROUSEL 1: Full-Bleed Animated Editorial Campaign Banner (Static wrapper, zero scroll jump) */}
               <div
@@ -1125,9 +1309,7 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
                       product={product}
                       cardSlotId={`carousel-${product.id}`}
                       isWishlisted={wishlistIds.includes(product.id)}
-                      onInspect={() =>
-                        onInspectProduct(product, `carousel-${product.id}`)
-                      }
+                      onInspect={() => onOpenProductPage(product)}
                       onQuickAdd={() =>
                         onQuickAddToCart(
                           product,
@@ -1144,10 +1326,25 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
                 ))}
               </HorizontalCarousel>
 
-              {/* FULL-BLEED STATIC MID-PAGE PROMOTIONAL CAMPAIGN BANNER */}
-              <FestiveEditorialBanner
-                onShopOffers={handleShowOffersOnly}
-                onSelectEthnic={() => handlePageSwitch("ethnic")}
+              {/* 3D COVERFLOW EDITORIAL LOOKBOOK GALLERY */}
+              <Gallery
+                items={coverflowGalleryItems}
+                arrange={coverflow({
+                  turn: 45,
+                  spread: 0.25,
+                  depth: 0.6,
+                  centerSpacing: 0.9,
+                })}
+                onInspectProduct={(product) => onOpenProductPage(product)}
+                onQuickAddProduct={(product) =>
+                  onQuickAddToCart(
+                    product,
+                    product.sizes[Math.min(1, product.sizes.length - 1)] ||
+                      product.sizes[0],
+                    product.colorName,
+                    product.swatchHex
+                  )
+                }
               />
 
               {/* CAROUSEL 4: Brand Houses Visual Carousel */}
@@ -1337,9 +1534,7 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
                         product={product}
                         cardSlotId={`grid-${product.id}`}
                         isWishlisted={wishlistIds.includes(product.id)}
-                        onInspect={() =>
-                          onInspectProduct(product, `grid-${product.id}`)
-                        }
+                        onInspect={() => onOpenProductPage(product)}
                         onQuickAdd={() =>
                           onQuickAddToCart(
                             product,
@@ -1506,9 +1701,7 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
                       product={product}
                       cardSlotId={`dept-${product.id}`}
                       isWishlisted={wishlistIds.includes(product.id)}
-                      onInspect={() =>
-                        onInspectProduct(product, `dept-${product.id}`)
-                      }
+                      onInspect={() => onOpenProductPage(product)}
                       onQuickAdd={() =>
                         onQuickAddToCart(
                           product,
@@ -1619,6 +1812,8 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
               </AnimatePresence>
             </div>
           )}
+            </>
+          )}
         </motion.div>
       </AnimatePresence>
 
@@ -1635,15 +1830,20 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
                 Architectural silhouettes and Indian handloom heritage crafted
                 across Men, Women, Kids &amp; Festive Couture.
               </p>
-              <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-white/55">
-                <span className="inline-flex items-center gap-1.5">
-                  <MapPin className="h-3.5 w-3.5 text-[#f05f16]" />
-                  <span>Kala Ghoda, Mumbai</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <MapPin className="h-3.5 w-3.5 text-[#f05f16]" />
-                  <span>Mehrauli, New Delhi</span>
-                </span>
+              <div className="mt-5 space-y-2 text-xs text-white/65">
+                <div className="flex items-start gap-2">
+                  <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#f05f16]" />
+                  <span>{STORE_INFO.fullAddress}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <User className="h-3.5 w-3.5 shrink-0 text-[#f05f16]" />
+                  <span>
+                    Proprietor:{" "}
+                    <strong className="font-semibold text-white">
+                      {STORE_INFO.ownerName}
+                    </strong>
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -1845,86 +2045,48 @@ export const BrandStorefront: React.FC<BrandStorefrontProps> = ({
             {/* Column 4: Atelier & Support */}
             <div>
               <h3 className="text-[11px] font-semibold tracking-[0.16em] text-white/45 uppercase">
-                Atelier &amp; Care
+                Store &amp; Client Care
               </h3>
               <ul className="mt-4 space-y-2.5 text-sm text-white/70">
-                <li>Complimentary Express Delivery above ₹5,000</li>
-                <li>14-Day Complimentary Size Exchanges</li>
-                <li>Handloom &amp; Bridal Styling Appointments</li>
-                <li className="pt-1 text-white">care@pehnawacollections.in</li>
-                <li className="text-xs text-white/45">
-                  Mon – Sat · 10:00 – 20:00 IST
+                <li className="text-white">
+                  Proprietor: {STORE_INFO.ownerName}
                 </li>
+                <li className="text-xs leading-relaxed text-white/65">
+                  {STORE_INFO.addressLine1}
+                  <br />
+                  {STORE_INFO.addressLine2}
+                </li>
+                <li>Free Standard Delivery above ₹2,999</li>
+                <li>14-Day Complimentary Size Exchanges</li>
+                <li className="pt-1 text-white">{STORE_INFO.email}</li>
+                <li className="text-xs text-white/45">{STORE_INFO.hours}</li>
               </ul>
             </div>
           </div>
 
-          {/* Expandable Inline Policy Note */}
-          <AnimatePresence>
-            {activePolicy && (
-              <motion.div
-                key={activePolicy}
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.22, ease: SILKY_EASE }}
-                className="overflow-hidden border-t border-white/10"
-              >
-                <div className="flex items-start justify-between gap-4 py-4 text-xs leading-relaxed text-white/70">
-                  <p>
-                    {activePolicy === "shipping" &&
-                      "Orders above ₹5,000 ship free via insured express courier across India (2–4 business days). Festive couture pieces arrive in breathable cotton garment bags."}
-                    {activePolicy === "returns" &&
-                      "Unworn garments with original tags may be exchanged or returned within 14 days of delivery. Complimentary home pickup is arranged through Client Services."}
-                    {activePolicy === "care" &&
-                      "Pure Banarasi silk, Kanjeevaram handloom, and zardozi ensembles are strictly dry-clean only and should be stored wrapped in unbleached muslin away from direct light."}
-                    {activePolicy === "privacy" &&
-                      "Your contact preferences and bag selections remain private and are used solely to fulfill orders and private atelier previews."}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActivePolicy(null)}
-                    className="ux-focus shrink-0 cursor-pointer text-[11px] font-semibold tracking-[0.08em] text-white/60 uppercase transition-colors hover:text-white"
-                  >
-                    Close
-                  </button>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
           {/* Bottom Legal & Back-to-3D-Hero Bar */}
           <div className="flex flex-col items-start justify-between gap-5 border-t border-white/10 pt-8 sm:flex-row sm:items-center">
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-white/50">
-              <span>© 2026 PEHNAWA COLLECTIONS</span>
+              <span>
+                © 2026 {STORE_INFO.brandName} · Prop. {STORE_INFO.ownerName}
+              </span>
               <span aria-hidden="true" className="hidden sm:inline">
                 ·
               </span>
-              {(
-                [
-                  { id: "shipping", label: "Shipping" },
-                  { id: "returns", label: "Returns" },
-                  { id: "care", label: "Garment Care" },
-                  { id: "privacy", label: "Privacy" },
-                ] as const
-              ).map((item) => {
-                const isOpen = activePolicy === item.id;
+              {POLICY_TABS.map((item) => {
+                const isOpen = activePolicyPage === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() =>
-                      setActivePolicy((prev) =>
-                        prev === item.id ? null : item.id
-                      )
-                    }
+                    onClick={() => onOpenPolicyPage(item.id)}
                     className={`ux-focus cursor-pointer bg-transparent transition-colors ${
                       isOpen
-                        ? "text-[#f05f16]"
-                        : "text-white/50 hover:text-white"
+                        ? "font-semibold text-[#f05f16]"
+                        : "text-white/55 hover:text-white"
                     }`}
                   >
-                    {item.label}
+                    {item.shortLabel}
                   </button>
                 );
               })}

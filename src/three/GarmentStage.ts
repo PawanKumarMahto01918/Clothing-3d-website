@@ -8,14 +8,19 @@ import {
 } from "../config/hoodies";
 import { CAROUSEL_EASE } from "../utils/easing";
 
-export type HoodieCameraPreset = "hero" | "sleeve" | "back" | "spin";
+export type GarmentCameraPreset = "hero" | "sleeve" | "back" | "spin";
 
-export interface HoodieStageCallbacks {
+export interface GarmentStageCallbacks {
   onReady: (thumbnails: Record<string, string>) => void;
   onBackgroundBlend: (
     topRgb: [number, number, number],
     glowRgb: [number, number, number],
     bottomRgb: [number, number, number]
+  ) => void;
+  onLoadProgress?: (
+    loaded: number,
+    total: number,
+    isPrimaryReady: boolean
   ) => void;
 }
 
@@ -154,35 +159,56 @@ function buildTintedThumbnailDataUrl(
   const ctx = c.getContext("2d", { willReadFrequently: true })!;
   ctx.drawImage(srcCanvas, 0, 0, tw, th);
 
-  const col = new THREE.Color(hexColor);
-  const tr = col.r;
-  const tg = col.g;
-  const tb = col.b;
+  // Parse hex directly in sRGB (avoid THREE.Color linear conversion which double-darkens 2D canvas output)
+  const cleanHex = hexColor.replace("#", "").trim();
+  const parsed = parseInt(cleanHex, 16);
+  const tr = ((parsed >> 16) & 255) / 255;
+  const tg = ((parsed >> 8) & 255) / 255;
+  const tb = (parsed & 255) / 255;
   const tintLum = tr * 0.299 + tg * 0.587 + tb * 0.114;
 
   const imgData = ctx.getImageData(0, 0, tw, th);
   const d = imgData.data;
 
+  // Measure actual average luminance of opaque garment pixels for balanced exposure
+  let lumSum = 0;
+  let lumCount = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 24) continue;
+    lumSum += (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255;
+    lumCount++;
+  }
+  const refLum = Math.max(0.32, Math.min(0.72, lumCount > 0 ? lumSum / lumCount : 0.54));
+
+  // Ensure dark fabrics (black bomber, olive shirt, navy dress) retain rich studio visibility
+  const isVeryDark = tintLum < 0.16;
+  const isDark = tintLum < 0.36;
+  const baseLift = isVeryDark ? 0.09 : isDark ? 0.045 : 0.0;
+
   for (let i = 0; i < d.length; i += 4) {
     if (d[i + 3] < 4) continue;
     const lum = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255;
-    const shade = Math.max(0, Math.min(1.55, lum / 0.54));
+    const shade = Math.max(0, Math.min(1.65, lum / refLum));
 
     let r: number;
     let g: number;
     let b: number;
 
     if (tintLum > 0.72) {
-      const s = 0.45 + 0.62 * shade;
+      const s = 0.48 + 0.6 * shade;
       r = tr * s;
       g = tg * s;
       b = tb * s;
     } else {
-      const p = Math.pow(shade, 1.15);
-      const hi = Math.pow(Math.max(0, lum - 0.56), 1.6) * (tintLum < 0.22 ? 0.32 : 0.22);
-      r = tr * p + hi;
-      g = tg * p + hi;
-      b = tb * p + hi;
+      const shaped = isVeryDark
+        ? 0.42 + 0.92 * Math.pow(shade, 0.92)
+        : 0.28 + 0.88 * Math.pow(shade, 0.98);
+      const hi =
+        Math.pow(Math.max(0, shade - 0.84), 1.45) *
+        (isVeryDark ? 0.26 : isDark ? 0.18 : 0.14);
+      r = (tr + baseLift) * shaped + hi;
+      g = (tg + baseLift) * shaped + hi;
+      b = (tb + baseLift) * shaped + hi;
     }
 
     d[i] = Math.min(255, Math.max(0, Math.round(r * 255)));
@@ -350,9 +376,9 @@ const FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-export class HoodieStage {
+export class GarmentStage {
   private container: HTMLElement;
-  private callbacks: HoodieStageCallbacks;
+  private callbacks: GarmentStageCallbacks;
   private isSoftwareGl: boolean;
   private reducedMotion: boolean;
 
@@ -417,12 +443,14 @@ export class HoodieStage {
   private hoverParallaxY = 0;
 
   private autoSpinMode = false;
-  private camPreset: HoodieCameraPreset = "hero";
+  private camPreset: GarmentCameraPreset = "hero";
   private targetCamPos = new THREE.Vector3(0, 0.16, 4.18);
   private targetLookAt = new THREE.Vector3(0, 0.16, 0);
   private currentCamPos = new THREE.Vector3(0, 0.16, 4.18);
   private currentLookAt = new THREE.Vector3(0, 0.16, 0);
   private baseDistance = 4.18;
+  private isPhoneViewport = false;
+  private phoneShiftY = 0;
 
   private clockStart = performance.now();
   private disposed = false;
@@ -434,7 +462,7 @@ export class HoodieStage {
   constructor(
     container: HTMLElement,
     reducedMotion: boolean,
-    callbacks: HoodieStageCallbacks
+    callbacks: GarmentStageCallbacks
   ) {
     this.container = container;
     this.reducedMotion = reducedMotion;
@@ -582,35 +610,40 @@ export class HoodieStage {
     }
     this.emitThumbnails();
 
+    // Compute exact total number of hero WebGL textures & cutout images to load
+    let totalAssets = 0;
+    for (const cw of HOODIE_COLORWAYS) {
+      totalAssets += 1;
+      if (cw.backImageUrl) totalAssets += 1;
+    }
+    for (const prod of HERO_PRODUCTS) {
+      if (!prod.useNativeColorTextures && prod.baseCutoutUrl) totalAssets += 1;
+      if (!prod.useNativeColorTextures && prod.backCutoutUrl) totalAssets += 1;
+    }
+
+    let loadedAssets = 0;
+    let primaryReady = totalAssets === 0;
+    const reportProgress = () => {
+      if (this.disposed) return;
+      this.callbacks.onLoadProgress?.(loadedAssets, totalAssets, primaryReady);
+    };
+    const markAssetDone = (isPrimary = false) => {
+      loadedAssets = Math.min(totalAssets, loadedAssets + 1);
+      if (isPrimary) {
+        primaryReady = true;
+      }
+      reportProgress();
+    };
+    reportProgress();
+
     // 1. Load the 5 pre-rendered transparent Hoodie color PNGs
     HOODIE_COLORWAYS.forEach((cw, idx) => {
-      loader.load(cw.imageUrl, (tex) => {
-        if (this.disposed) {
-          tex.dispose();
-          return;
-        }
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.anisotropy = maxAniso;
-        tex.minFilter = THREE.LinearMipmapLinearFilter;
-        tex.magFilter = THREE.LinearFilter;
-        tex.needsUpdate = true;
-        this.hoodieTextures.set(cw.id, tex);
+      const isInitialPrimary =
+        idx === (HERO_PRODUCTS[0]?.defaultColorIndex ?? 0);
 
-        if (
-          this.currentProductIdx === 0 &&
-          idx === this.currentColorIdx &&
-          !this.showingBackView
-        ) {
-          this.shaderMaterial.uniforms.uTexFrom.value = tex;
-          this.shaderMaterial.uniforms.uTexTo.value = tex;
-          this.shaderMaterial.uniforms.uUseTintFrom.value = 0.0;
-          this.shaderMaterial.uniforms.uUseTintTo.value = 0.0;
-          this.shaderMaterial.uniforms.uMix.value = 1.0;
-        }
-      });
-
-      if (cw.backImageUrl) {
-        loader.load(cw.backImageUrl, (tex) => {
+      loader.load(
+        cw.imageUrl,
+        (tex) => {
           if (this.disposed) {
             tex.dispose();
             return;
@@ -620,16 +653,56 @@ export class HoodieStage {
           tex.minFilter = THREE.LinearMipmapLinearFilter;
           tex.magFilter = THREE.LinearFilter;
           tex.needsUpdate = true;
-          this.productBackTextures.set("hero-hoodie", tex);
+          this.hoodieTextures.set(cw.id, tex);
 
-          if (this.currentProductIdx === 0 && this.showingBackView) {
-            this.applyImmediateState(0, this.currentColorIdx, true);
+          if (
+            this.currentProductIdx === 0 &&
+            idx === this.currentColorIdx &&
+            !this.showingBackView
+          ) {
+            this.shaderMaterial.uniforms.uTexFrom.value = tex;
+            this.shaderMaterial.uniforms.uTexTo.value = tex;
+            this.shaderMaterial.uniforms.uUseTintFrom.value = 0.0;
+            this.shaderMaterial.uniforms.uUseTintTo.value = 0.0;
+            this.shaderMaterial.uniforms.uMix.value = 1.0;
           }
-        });
+          markAssetDone(isInitialPrimary);
+        },
+        undefined,
+        () => {
+          markAssetDone(isInitialPrimary);
+        }
+      );
+
+      if (cw.backImageUrl) {
+        loader.load(
+          cw.backImageUrl,
+          (tex) => {
+            if (this.disposed) {
+              tex.dispose();
+              return;
+            }
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.anisotropy = maxAniso;
+            tex.minFilter = THREE.LinearMipmapLinearFilter;
+            tex.magFilter = THREE.LinearFilter;
+            tex.needsUpdate = true;
+            this.productBackTextures.set("hero-hoodie", tex);
+
+            if (this.currentProductIdx === 0 && this.showingBackView) {
+              this.applyImmediateState(0, this.currentColorIdx, true);
+            }
+            markAssetDone(false);
+          },
+          undefined,
+          () => {
+            markAssetDone(false);
+          }
+        );
       }
     });
 
-    // 2. Load the 3 distinct studio product packshots (Jacket, Shirt, Dress) — front + backprint
+    // 2. Load the distinct studio product packshots (Jacket, Shirt, Dress, Ethnic) — front + backprint
     HERO_PRODUCTS.forEach((prod, prodIdx) => {
       if (!prod.useNativeColorTextures && prod.baseCutoutUrl) {
         const img = new Image();
@@ -647,22 +720,25 @@ export class HoodieStage {
           tex.needsUpdate = true;
           this.productCutoutTextures.set(prod.id, tex);
 
-          const defaultCw = HOODIE_COLORWAYS[prod.defaultColorIndex] ?? HOODIE_COLORWAYS[0];
+          const defaultCw =
+            HOODIE_COLORWAYS[prod.defaultColorIndex] ?? HOODIE_COLORWAYS[0];
           this.thumbMap[prod.id] = buildTintedThumbnailDataUrl(
             cutoutCanvas,
             defaultCw.fabricHex
           );
           for (const cw of HOODIE_COLORWAYS) {
-            this.thumbMap[`${prod.id}::${cw.id}`] = buildTintedThumbnailDataUrl(
-              cutoutCanvas,
-              cw.fabricHex
-            );
+            this.thumbMap[`${prod.id}::${cw.id}`] =
+              buildTintedThumbnailDataUrl(cutoutCanvas, cw.fabricHex);
           }
           this.emitThumbnails();
 
           if (this.currentProductIdx === prodIdx && !this.showingBackView) {
             this.applyImmediateState(prodIdx, this.currentColorIdx, false);
           }
+          markAssetDone(false);
+        };
+        img.onerror = () => {
+          markAssetDone(false);
         };
         img.src = prod.baseCutoutUrl;
       }
@@ -684,6 +760,10 @@ export class HoodieStage {
           if (this.currentProductIdx === prodIdx && this.showingBackView) {
             this.applyImmediateState(prodIdx, this.currentColorIdx, true);
           }
+          markAssetDone(false);
+        };
+        backImg.onerror = () => {
+          markAssetDone(false);
         };
         backImg.src = prod.backCutoutUrl;
       }
@@ -878,10 +958,22 @@ export class HoodieStage {
       this.shaderMaterial.uniforms.uOpacity.value = 0.0;
       this.shaderMaterial.uniforms.uRimColor.value.set(toCw.rimLightHex);
 
-      // Start incoming garment deep in the back so it glides dramatically back-to-front
-      this.hoodieMesh.position.set(0.32 * direction, 0.06, -5.0);
-      this.hoodieMesh.scale.set(0.54, 0.54, 0.54);
-      this.hoodieMesh.rotation.set(0, 0.24 * direction, 0);
+      // Configure start pose & render order based on scroll direction:
+      // Forward (+1): outgoing sweeps forward past camera, incoming emerges back-to-front from right
+      // Reverse (-1): outgoing recedes into deep background, incoming returns front-to-back from right
+      if (direction === 1) {
+        this.hoodieMesh.renderOrder = 2;
+        this.outgoingMesh.renderOrder = 3;
+        this.hoodieMesh.position.set(0.34, 0.07, -5.0);
+        this.hoodieMesh.scale.set(0.56, 0.56, 0.56);
+        this.hoodieMesh.rotation.set(0, 0.24, 0);
+      } else {
+        this.outgoingMesh.renderOrder = 2;
+        this.hoodieMesh.renderOrder = 3;
+        this.hoodieMesh.position.set(0.58, -0.06, 2.25);
+        this.hoodieMesh.scale.set(1.28, 1.28, 1.28);
+        this.hoodieMesh.rotation.set(0, 0.26, 0);
+      }
 
       this.transition = {
         active: true,
@@ -959,7 +1051,7 @@ export class HoodieStage {
     }
   }
 
-  public setCameraPreset(preset: HoodieCameraPreset): void {
+  public setCameraPreset(preset: GarmentCameraPreset): void {
     this.camPreset = preset;
     this.autoSpinMode = preset === "spin";
 
@@ -997,8 +1089,9 @@ export class HoodieStage {
           this.shaderMaterial.uniforms.uExposureFrom.value = backTint.exposure;
         }
       }
-      this.targetCamPos.set(0, 0.02, this.baseDistance * 0.98);
-      this.targetLookAt.set(0, 0.02, 0);
+      const backShiftY = this.isPhoneViewport ? this.phoneShiftY : 0.02;
+      this.targetCamPos.set(0, backShiftY, this.baseDistance * 0.98);
+      this.targetLookAt.set(0, backShiftY, 0);
       this.targetYaw = 0;
       this.targetPitch = 0;
       return;
@@ -1046,8 +1139,10 @@ export class HoodieStage {
       this.targetYaw = -0.22;
       this.targetPitch = 0.04;
     } else {
-      this.targetCamPos.set(-0.02, 0.16, this.baseDistance);
-      this.targetLookAt.set(-0.02, 0.16, 0);
+      const heroShiftX = this.isPhoneViewport ? 0 : -0.02;
+      const heroShiftY = this.isPhoneViewport ? this.phoneShiftY : 0.16;
+      this.targetCamPos.set(heroShiftX, heroShiftY, this.baseDistance);
+      this.targetLookAt.set(heroShiftX, heroShiftY, 0);
       this.targetYaw = 0;
       this.targetPitch = 0;
     }
@@ -1063,19 +1158,23 @@ export class HoodieStage {
     this.camera.updateProjectionMatrix();
 
     const isPhone = w < 640;
+    this.isPhoneViewport = isPhone;
     const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const distForHeight = 1.99 / (0.81 * 2 * tanHalfFov) + 0.16;
     const distForWidth = isPhone
-      ? 1.66 / (0.86 * 2 * tanHalfFov * aspect) + 0.16
+      ? 1.66 / (0.84 * 2 * tanHalfFov * aspect) + 0.16
       : 1.66 / (0.43 * 2 * tanHalfFov * aspect) + 0.16;
 
     this.baseDistance = isPhone
-      ? Math.max(3.65, distForWidth)
+      ? Math.max(distForHeight * 1.15, distForWidth)
       : Math.max(distForHeight, distForWidth);
+
+    const visibleHeight = 2 * this.baseDistance * tanHalfFov;
+    this.phoneShiftY = isPhone ? -visibleHeight * 0.145 : 0;
 
     if (this.camPreset !== "sleeve") {
       const shiftX = isPhone ? 0 : -0.02;
-      const shiftY = isPhone ? 0.02 : 0.155;
+      const shiftY = isPhone ? this.phoneShiftY : 0.155;
       this.targetCamPos.set(shiftX, shiftY, this.baseDistance);
       this.targetLookAt.set(shiftX, shiftY, 0);
     }
@@ -1178,53 +1277,105 @@ export class HoodieStage {
       );
 
       if (this.transition.mode === "product") {
-        // 1. Outgoing garment glides forward past camera and fades smoothly out
-        const outT = Math.min(1, t / 0.62);
-        const outEase = outT * outT * (3 - 2 * outT);
         const dir = this.transition.spinDir;
 
-        this.outgoingMesh.position.set(
-          -0.58 * dir * outEase,
-          -0.06 * outEase,
-          2.25 * outEase
-        );
-        const outScale = 1.0 + outEase * 0.28;
-        this.outgoingMesh.scale.set(outScale, outScale, outScale);
-        this.outgoingMesh.rotation.set(0, -0.26 * dir * outEase, 0);
-        this.outgoingMaterial.uniforms.uOpacity.value = Math.max(
-          0,
-          1.0 - Math.pow(outT, 1.35)
-        );
-        if (outT >= 1) {
-          this.outgoingMesh.visible = false;
+        if (dir === 1) {
+          // FORWARD SCROLL:
+          // 1. Outgoing garment glides forward past camera and fades smoothly out
+          const outT = Math.min(1, t / 0.62);
+          const outEase = outT * outT * (3 - 2 * outT);
+
+          this.outgoingMesh.position.set(
+            -0.58 * outEase,
+            -0.06 * outEase,
+            2.25 * outEase
+          );
+          const outScale = 1.0 + outEase * 0.28;
+          this.outgoingMesh.scale.set(outScale, outScale, outScale);
+          this.outgoingMesh.rotation.set(0, -0.26 * outEase, 0);
+          this.outgoingMaterial.uniforms.uOpacity.value = Math.max(
+            0,
+            1.0 - Math.pow(outT, 1.35)
+          );
+          if (outT >= 1) {
+            this.outgoingMesh.visible = false;
+          }
+
+          // 2. Incoming garment emerges smoothly FROM BACK TO FRONT into hero spotlight
+          const inDelay = 0.06;
+          const inT = Math.min(1, Math.max(0, (t - inDelay) / (1 - inDelay)));
+          const inEase = CAROUSEL_EASE(inT);
+
+          this.hoodieMesh.position.set(
+            0.34 * (1 - inEase),
+            0.07 * (1 - inEase),
+            -5.0 * (1 - inEase)
+          );
+          const inScale = 0.56 + 0.44 * inEase;
+          this.hoodieMesh.scale.set(inScale, inScale, inScale);
+          this.hoodieMesh.rotation.set(0, 0.24 * (1 - inEase), 0);
+
+          const inOpacity = Math.min(1, inT / 0.34);
+          this.shaderMaterial.uniforms.uOpacity.value =
+            inOpacity * inOpacity * (3 - 2 * inOpacity);
+
+          // Ground shadow blooms forward in sync with incoming garment
+          const shScale = 0.52 + 0.48 * inEase;
+          this.shadowMesh.scale.set(shScale, shScale, 1);
+          this.shadowMesh.position.set(
+            0.02 + 0.16 * (1 - inEase),
+            -0.08,
+            -0.38 - 1.4 * (1 - inEase)
+          );
+        } else {
+          // REVERSE / BACK SCROLL (true reverse depth, incoming still glides in from right side):
+          // 1. Outgoing garment recedes smoothly BACK into deep studio depth
+          const outT = Math.min(1, t / 0.72);
+          const outEase = CAROUSEL_EASE(outT);
+
+          this.outgoingMesh.position.set(
+            -0.34 * outEase,
+            0.07 * outEase,
+            -5.0 * outEase
+          );
+          const outScale = 1.0 - 0.44 * outEase;
+          this.outgoingMesh.scale.set(outScale, outScale, outScale);
+          this.outgoingMesh.rotation.set(0, -0.24 * outEase, 0);
+          this.outgoingMaterial.uniforms.uOpacity.value = Math.max(
+            0,
+            1.0 - Math.pow(outT, 1.45)
+          );
+          if (outT >= 1) {
+            this.outgoingMesh.visible = false;
+          }
+
+          // 2. Incoming garment returns IN REVERSE from front-right back into center spotlight
+          const inDelay = 0.04;
+          const inT = Math.min(1, Math.max(0, (t - inDelay) / (1 - inDelay)));
+          const inEase = CAROUSEL_EASE(inT);
+
+          this.hoodieMesh.position.set(
+            0.58 * (1 - inEase),
+            -0.06 * (1 - inEase),
+            2.25 * (1 - inEase)
+          );
+          const inScale = 1.28 - 0.28 * inEase;
+          this.hoodieMesh.scale.set(inScale, inScale, inScale);
+          this.hoodieMesh.rotation.set(0, 0.26 * (1 - inEase), 0);
+
+          const inOpacity = Math.min(1, inT / 0.34);
+          this.shaderMaterial.uniforms.uOpacity.value =
+            inOpacity * inOpacity * (3 - 2 * inOpacity);
+
+          // Ground shadow settles backward from right-front into center
+          const shScale = 1.22 - 0.22 * inEase;
+          this.shadowMesh.scale.set(shScale, shScale, 1);
+          this.shadowMesh.position.set(
+            0.02 + 0.2 * (1 - inEase),
+            -0.08,
+            -0.38 + 0.85 * (1 - inEase)
+          );
         }
-
-        // 2. Incoming garment emerges smoothly FROM BACK TO FRONT into hero spotlight!
-        const inDelay = 0.06;
-        const inT = Math.min(1, Math.max(0, (t - inDelay) / (1 - inDelay)));
-        const inEase = CAROUSEL_EASE(inT);
-
-        this.hoodieMesh.position.set(
-          0.34 * dir * (1 - inEase),
-          0.07 * (1 - inEase),
-          -5.0 * (1 - inEase)
-        );
-        const inScale = 0.56 + 0.44 * inEase;
-        this.hoodieMesh.scale.set(inScale, inScale, inScale);
-        this.hoodieMesh.rotation.set(0, 0.24 * dir * (1 - inEase), 0);
-
-        const inOpacity = Math.min(1, inT / 0.34);
-        this.shaderMaterial.uniforms.uOpacity.value =
-          inOpacity * inOpacity * (3 - 2 * inOpacity);
-
-        // Ground shadow blooms forward in sync with incoming garment
-        const shScale = 0.52 + 0.48 * inEase;
-        this.shadowMesh.scale.set(shScale, shScale, 1);
-        this.shadowMesh.position.set(
-          0.02 + 0.16 * dir * (1 - inEase),
-          -0.08,
-          -0.38 - 1.4 * (1 - inEase)
-        );
       } else {
         // Color-only transition on same garment: smooth studio dye morph
         this.shaderMaterial.uniforms.uMix.value = e;
