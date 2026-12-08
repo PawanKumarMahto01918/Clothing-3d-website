@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ChevronDown } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
@@ -19,6 +25,8 @@ import {
   TACTILE_SPRING,
   smoothScrollVertical,
 } from "./utils/motion";
+import { findCatalogProductById } from "./utils/navigation";
+import { useBrowserNavigation } from "./hooks/useBrowserNavigation";
 import { GarmentStage, type GarmentCameraPreset } from "./three/GarmentStage";
 import { UrbanxHeader } from "./components/UrbanxHeader";
 import { PurchaseColumn } from "./components/PurchaseColumn";
@@ -72,6 +80,15 @@ const INITIAL_CART: CartItem[] = [
   },
 ];
 
+function mapStorefrontPageToCategory(
+  page: StorefrontPageId
+): HoodieNavCategory {
+  if (page === "men") return "Men";
+  if (page === "women") return "Women";
+  if (page === "boys" || page === "girls" || page === "toddlers") return "Kids";
+  return "Collections";
+}
+
 export default function App() {
   const scrollRootRef = useRef<HTMLDivElement | null>(null);
   const stageShellRef = useRef<HTMLElement | null>(null);
@@ -92,8 +109,6 @@ export default function App() {
   activeColorIndexRef.current = activeColorIndex;
 
   const [activeCategory, setActiveCategory] = useState<HoodieNavCategory>("Men");
-  const [activeStorefrontPage, setActiveStorefrontPage] =
-    useState<StorefrontPageId>("overview");
   const [selectedSize, setSelectedSize] = useState<HoodieSize>("M");
   const [wishlistIds, setWishlistIds] = useState<string[]>([]);
   const [cart, setCart] = useState<CartItem[]>(INITIAL_CART);
@@ -124,28 +139,106 @@ export default function App() {
 
   const [cartPulseKey, setCartPulseKey] = useState(0);
 
-  const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null);
   const [accountInitialSection, setAccountInitialSection] =
     useState<DrawerSection>("menu");
-  const activeOverlayRef = useRef<ActiveOverlay>(null);
-  activeOverlayRef.current = activeOverlay;
-
-  const [inspectedProduct, setInspectedProduct] =
-    useState<CatalogProduct | null>(null);
   const [inspectedCardSlotId, setInspectedCardSlotId] = useState<
     string | undefined
   >(undefined);
+  const [activeCameraPreset, setActiveCameraPreset] =
+    useState<GarmentCameraPreset>("hero");
+
+  // Active vertical scroll helpers (window on mobile, scrollRootRef on desktop)
+  const getActiveScrollY = useCallback((): number => {
+    if (window.innerWidth < 640) {
+      return window.scrollY;
+    }
+    return scrollRootRef.current?.scrollTop ?? 0;
+  }, []);
+
+  const getStorefrontTop = useCallback((): number => {
+    const target = storefrontRef.current;
+    if (!target) return 0;
+    if (window.innerWidth < 640) {
+      return Math.max(0, target.getBoundingClientRect().top + window.scrollY);
+    }
+    return target.offsetTop;
+  }, []);
+
+  const scrollToOffset = useCallback((top: number, duration = 0.62) => {
+    const clampedTop = Math.max(0, top);
+    const root = scrollRootRef.current;
+    if (window.innerWidth < 640) {
+      if (duration <= 0) {
+        window.scrollTo({ top: clampedTop, behavior: "auto" });
+      } else {
+        smoothScrollVertical(window, clampedTop, duration);
+      }
+    } else if (root) {
+      if (duration <= 0) {
+        root.scrollTop = clampedTop;
+      } else {
+        smoothScrollVertical(root, clampedTop, duration);
+      }
+    }
+  }, []);
+
+  // Browser history synchronized route state (single source of truth for pages & overlays)
+  const { route, routeRef, isPoppingRef, navigate, goBack } =
+    useBrowserNavigation({
+      getScrollY: getActiveScrollY,
+      onPopRoute: ({ route: nextRoute, prevRoute, savedScrollY }) => {
+        setActiveCategory(mapStorefrontPageToCategory(nextRoute.storefrontPage));
+
+        if (prevRoute.lookbookOpen && !nextRoute.lookbookOpen) {
+          hoodieStageRef.current?.setCameraPreset("hero");
+          setActiveCameraPreset("hero");
+        } else if (!prevRoute.lookbookOpen && nextRoute.lookbookOpen) {
+          hoodieStageRef.current?.setCameraPreset("spin");
+          setActiveCameraPreset("spin");
+        }
+
+        const pageChanged =
+          prevRoute.section !== nextRoute.section ||
+          prevRoute.storefrontPage !== nextRoute.storefrontPage ||
+          prevRoute.productId !== nextRoute.productId ||
+          prevRoute.policyPage !== nextRoute.policyPage;
+
+        if (!pageChanged) return;
+
+        window.requestAnimationFrame(() => {
+          if (nextRoute.section === "hero") {
+            scrollToOffset(0, 0.52);
+          } else if (savedScrollY > 0) {
+            scrollToOffset(savedScrollY, 0.44);
+          } else {
+            scrollToOffset(getStorefrontTop(), 0.48);
+          }
+        });
+      },
+    });
+
+  const activeStorefrontPage = route.storefrontPage;
+  const activeOverlay = route.overlay;
+  const lookbookOpen = route.lookbookOpen;
+  const activePolicyPage = route.policyPage;
+
+  const selectedProductPage = useMemo(
+    () => findCatalogProductById(route.productId),
+    [route.productId]
+  );
+  const inspectedProduct = useMemo(
+    () => findCatalogProductById(route.quickViewProductId),
+    [route.quickViewProductId]
+  );
+
+  const activeOverlayRef = useRef<ActiveOverlay>(null);
+  activeOverlayRef.current = activeOverlay;
+
   const inspectedProductRef = useRef<CatalogProduct | null>(null);
   inspectedProductRef.current = inspectedProduct;
 
-  const [selectedProductPage, setSelectedProductPage] =
-    useState<CatalogProduct | null>(null);
-  const [activePolicyPage, setActivePolicyPage] =
-    useState<PolicyPageId | null>(null);
-
-  const [lookbookOpen, setLookbookOpen] = useState(false);
-  const [activeCameraPreset, setActiveCameraPreset] =
-    useState<GarmentCameraPreset>("hero");
+  const lookbookOpenRef = useRef(false);
+  lookbookOpenRef.current = lookbookOpen;
 
   const [customization, setCustomization] = useState<HoodieCustomization>({
     showChestGraphic: true,
@@ -406,34 +499,131 @@ export default function App() {
     hoodieStageRef.current?.applyCustomization(customization);
   }, [customization]);
 
-  // Framer Motion smooth vertical scroll into Storefront
-  const scrollToStorefront = useCallback((page?: StorefrontPageId) => {
-    setSelectedProductPage(null);
-    setActivePolicyPage(null);
-    if (page) {
-      setActiveStorefrontPage(page);
-    }
-    const target = storefrontRef.current;
-    const root = scrollRootRef.current;
-    if (!target) return;
+  // Land directly on storefront/product/policy view on deep-link or reload
+  useEffect(() => {
+    if (routeRef.current.section !== "storefront") return;
+    setActiveCategory(
+      mapStorefrontPageToCategory(routeRef.current.storefrontPage)
+    );
+    const frameId = window.requestAnimationFrame(() => {
+      scrollToOffset(getStorefrontTop(), 0);
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [getStorefrontTop, routeRef, scrollToOffset]);
 
-    if (window.innerWidth < 640) {
-      const targetTop = target.getBoundingClientRect().top + window.scrollY;
-      smoothScrollVertical(window, targetTop, 0.78);
-    } else if (root) {
-      smoothScrollVertical(root, target.offsetTop, 0.78);
-    }
-  }, []);
+  // Keep browser history in sync when user manually scrolls from Hero into Storefront
+  useEffect(() => {
+    let timerId = 0;
+
+    const handleScrollSectionSync = () => {
+      if (isPoppingRef.current) return;
+      if (timerId) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        if (isPoppingRef.current) return;
+        const curr = routeRef.current;
+        if (
+          curr.overlay !== null ||
+          curr.lookbookOpen ||
+          curr.quickViewProductId !== null
+        ) {
+          return;
+        }
+        const scrollY = getActiveScrollY();
+        const storefrontTop = getStorefrontTop();
+        if (storefrontTop <= 0) return;
+
+        if (curr.section === "hero" && scrollY >= storefrontTop - 120) {
+          navigate((prev) => ({ ...prev, section: "storefront" }));
+        } else if (
+          curr.section === "storefront" &&
+          curr.storefrontPage === "overview" &&
+          curr.productId === null &&
+          curr.policyPage === null &&
+          scrollY <= 32
+        ) {
+          navigate((prev) => ({ ...prev, section: "hero" }), { replace: true });
+        }
+      }, 140);
+    };
+
+    const root = scrollRootRef.current;
+    window.addEventListener("scroll", handleScrollSectionSync, {
+      passive: true,
+    });
+    root?.addEventListener("scroll", handleScrollSectionSync, {
+      passive: true,
+    });
+    return () => {
+      if (timerId) window.clearTimeout(timerId);
+      window.removeEventListener("scroll", handleScrollSectionSync);
+      root?.removeEventListener("scroll", handleScrollSectionSync);
+    };
+  }, [getActiveScrollY, getStorefrontTop, isPoppingRef, navigate, routeRef]);
+
+  // Open & close overlays cleanly through browser history
+  const openOverlay = useCallback(
+    (overlay: Exclude<ActiveOverlay, null>) => {
+      navigate((prev) => ({ ...prev, overlay }));
+    },
+    [navigate]
+  );
+
+  const closeOverlay = useCallback(() => {
+    goBack((prev) => ({ ...prev, overlay: null }));
+  }, [goBack]);
+
+  const handleOpenQuickView = useCallback(
+    (product: CatalogProduct, cardSlotId?: string) => {
+      setInspectedCardSlotId(cardSlotId);
+      navigate((prev) => ({ ...prev, quickViewProductId: product.id }));
+    },
+    [navigate]
+  );
+
+  const handleCloseQuickView = useCallback(() => {
+    goBack((prev) => ({ ...prev, quickViewProductId: null }));
+  }, [goBack]);
+
+  const handleCloseLookbook = useCallback(() => {
+    setActiveCameraPreset("hero");
+    hoodieStageRef.current?.setCameraPreset("hero");
+    goBack((prev) => ({ ...prev, lookbookOpen: false }));
+  }, [goBack]);
+
+  // Framer Motion smooth vertical scroll into Storefront
+  const scrollToStorefront = useCallback(
+    (page?: StorefrontPageId) => {
+      navigate((prev) => ({
+        ...prev,
+        section: "storefront",
+        storefrontPage: page ?? prev.storefrontPage,
+        productId: null,
+        policyPage: null,
+        overlay: null,
+        quickViewProductId: null,
+      }));
+      if (page) {
+        setActiveCategory(mapStorefrontPageToCategory(page));
+      }
+      window.requestAnimationFrame(() => {
+        scrollToOffset(getStorefrontTop(), 0.78);
+      });
+    },
+    [getStorefrontTop, navigate, scrollToOffset]
+  );
 
   // Framer Motion smooth vertical scroll back to 3D Hero
   const scrollToHero = useCallback(() => {
-    const root = scrollRootRef.current;
-    if (window.innerWidth < 640) {
-      smoothScrollVertical(window, 0, 0.78);
-    } else if (root) {
-      smoothScrollVertical(root, 0, 0.78);
-    }
-  }, []);
+    navigate((prev) => ({
+      ...prev,
+      section: "hero",
+      productId: null,
+      policyPage: null,
+      overlay: null,
+      quickViewProductId: null,
+    }));
+    scrollToOffset(0, 0.78);
+  }, [navigate, scrollToOffset]);
 
   // Switch between the 5 distinct 3D Hero products
   const handleSelectProduct = useCallback(
@@ -567,17 +757,15 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (inspectedProductRef.current !== null) {
-          setInspectedProduct(null);
+          handleCloseQuickView();
           return;
         }
         if (activeOverlayRef.current !== null) {
-          setActiveOverlay(null);
+          closeOverlay();
           return;
         }
-        if (lookbookOpen) {
-          setLookbookOpen(false);
-          hoodieStageRef.current?.setCameraPreset("hero");
-          setActiveCameraPreset("hero");
+        if (lookbookOpenRef.current) {
+          handleCloseLookbook();
           return;
         }
       }
@@ -614,14 +802,28 @@ export default function App() {
       root.removeEventListener("wheel", onWheel);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [handleSelectProduct, handleStepDrop, lookbookOpen, scrollToStorefront]);
+  }, [
+    closeOverlay,
+    handleCloseLookbook,
+    handleCloseQuickView,
+    handleSelectProduct,
+    handleStepDrop,
+    scrollToStorefront,
+  ]);
 
   const handleSelectCategory = useCallback(
     (cat: HoodieNavCategory) => {
       setActiveCategory(cat);
       if (cat === "Customise") {
-        setActiveOverlay("customise");
-        scrollToHero();
+        navigate((prev) => ({
+          ...prev,
+          section: "hero",
+          overlay: "customise",
+          productId: null,
+          policyPage: null,
+          quickViewProductId: null,
+        }));
+        scrollToOffset(0, 0.65);
       } else if (cat === "Men") {
         scrollToStorefront("men");
       } else if (cat === "Women") {
@@ -632,112 +834,77 @@ export default function App() {
         scrollToStorefront("overview");
       }
     },
-    [scrollToHero, scrollToStorefront]
+    [navigate, scrollToOffset, scrollToStorefront]
   );
 
   const handleSelectStorefrontPage = useCallback(
     (page: StorefrontPageId) => {
-      setSelectedProductPage(null);
-      setActivePolicyPage(null);
-      setActiveStorefrontPage(page);
-      if (page === "men") setActiveCategory("Men");
-      else if (page === "women") setActiveCategory("Women");
-      else if (page === "boys" || page === "girls" || page === "toddlers") {
-        setActiveCategory("Kids");
-      } else {
-        setActiveCategory("Collections");
-      }
-      const target = storefrontRef.current;
-      const root = scrollRootRef.current;
-      if (!target) return;
-      if (window.innerWidth < 640) {
-        smoothScrollVertical(
-          window,
-          target.getBoundingClientRect().top + window.scrollY,
-          0.62
-        );
-      } else if (root) {
-        smoothScrollVertical(root, target.offsetTop, 0.62);
-      }
+      setActiveCategory(mapStorefrontPageToCategory(page));
+      navigate((prev) => ({
+        ...prev,
+        section: "storefront",
+        storefrontPage: page,
+        productId: null,
+        policyPage: null,
+        overlay: null,
+        quickViewProductId: null,
+      }));
+      window.requestAnimationFrame(() => {
+        scrollToOffset(getStorefrontTop(), 0.62);
+      });
     },
-    []
+    [getStorefrontTop, navigate, scrollToOffset]
   );
 
-  const handleOpenProductPage = useCallback((product: CatalogProduct) => {
-    setActiveOverlay(null);
-    setActivePolicyPage(null);
-    setSelectedProductPage(product);
-    const target = storefrontRef.current;
-    const root = scrollRootRef.current;
-    if (!target) return;
-    window.requestAnimationFrame(() => {
-      if (window.innerWidth < 640) {
-        smoothScrollVertical(
-          window,
-          target.getBoundingClientRect().top + window.scrollY,
-          0.56
-        );
-      } else if (root) {
-        smoothScrollVertical(root, target.offsetTop, 0.56);
-      }
-    });
-  }, []);
+  const handleOpenProductPage = useCallback(
+    (product: CatalogProduct) => {
+      navigate((prev) => ({
+        ...prev,
+        section: "storefront",
+        productId: product.id,
+        policyPage: null,
+        overlay: null,
+        quickViewProductId: null,
+      }));
+      window.requestAnimationFrame(() => {
+        scrollToOffset(getStorefrontTop(), 0.56);
+      });
+    },
+    [getStorefrontTop, navigate, scrollToOffset]
+  );
 
   const handleCloseProductPage = useCallback(() => {
-    setSelectedProductPage(null);
-    const target = storefrontRef.current;
-    const root = scrollRootRef.current;
-    if (!target) return;
-    window.requestAnimationFrame(() => {
-      if (window.innerWidth < 640) {
-        smoothScrollVertical(
-          window,
-          target.getBoundingClientRect().top + window.scrollY,
-          0.45
-        );
-      } else if (root) {
-        smoothScrollVertical(root, target.offsetTop, 0.45);
-      }
-    });
-  }, []);
+    goBack((prev) => ({
+      ...prev,
+      section: "storefront",
+      productId: null,
+    }));
+  }, [goBack]);
 
-  const handleOpenPolicyPage = useCallback((policy: PolicyPageId) => {
-    setActiveOverlay(null);
-    setSelectedProductPage(null);
-    setActivePolicyPage(policy);
-    const target = storefrontRef.current;
-    const root = scrollRootRef.current;
-    if (!target) return;
-    window.requestAnimationFrame(() => {
-      if (window.innerWidth < 640) {
-        smoothScrollVertical(
-          window,
-          target.getBoundingClientRect().top + window.scrollY,
-          0.56
-        );
-      } else if (root) {
-        smoothScrollVertical(root, target.offsetTop, 0.56);
-      }
-    });
-  }, []);
+  const handleOpenPolicyPage = useCallback(
+    (policy: PolicyPageId) => {
+      navigate((prev) => ({
+        ...prev,
+        section: "storefront",
+        policyPage: policy,
+        productId: null,
+        overlay: null,
+        quickViewProductId: null,
+      }));
+      window.requestAnimationFrame(() => {
+        scrollToOffset(getStorefrontTop(), 0.56);
+      });
+    },
+    [getStorefrontTop, navigate, scrollToOffset]
+  );
 
   const handleClosePolicyPage = useCallback(() => {
-    setActivePolicyPage(null);
-    const target = storefrontRef.current;
-    const root = scrollRootRef.current;
-    if (!target) return;
-    window.requestAnimationFrame(() => {
-      if (window.innerWidth < 640) {
-        smoothScrollVertical(
-          window,
-          target.getBoundingClientRect().top + window.scrollY,
-          0.45
-        );
-      } else if (root) {
-        smoothScrollVertical(root, target.offsetTop, 0.45);
-      }
-    });
-  }, []);
+    goBack((prev) => ({
+      ...prev,
+      section: "storefront",
+      policyPage: null,
+    }));
+  }, [goBack]);
 
   const handleAddToCart = useCallback(() => {
     const prod = HERO_PRODUCTS[activeProductIndexRef.current];
@@ -885,10 +1052,10 @@ export default function App() {
   );
 
   const handleOpenLookbook = useCallback(() => {
-    setLookbookOpen(true);
+    navigate((prev) => ({ ...prev, lookbookOpen: true }));
     setActiveCameraPreset("spin");
     hoodieStageRef.current?.setCameraPreset("spin");
-  }, []);
+  }, [navigate]);
 
   const handleSelectCameraPreset = useCallback((preset: GarmentCameraPreset) => {
     setActiveCameraPreset(preset);
@@ -959,12 +1126,12 @@ export default function App() {
             loggedInUserName={loggedInUser?.name ?? null}
             onLogoClick={scrollToHero}
             onSelectCategory={handleSelectCategory}
-            onOpenSearch={() => setActiveOverlay("search")}
+            onOpenSearch={() => openOverlay("search")}
             onOpenAccount={() => {
               setAccountInitialSection("menu");
-              setActiveOverlay("account");
+              openOverlay("account");
             }}
-            onOpenCart={() => setActiveOverlay("cart")}
+            onOpenCart={() => openOverlay("cart")}
           />
 
           {/* Layer 2: Full-Viewport Interactive 3D Garment WebGL Canvas */}
@@ -1462,15 +1629,14 @@ export default function App() {
             loggedInUserName={loggedInUser?.name ?? null}
             onSelectPage={handleSelectStorefrontPage}
             onReturnToHero={scrollToHero}
-            onOpenSearch={() => setActiveOverlay("search")}
+            onOpenSearch={() => openOverlay("search")}
             onOpenAccount={() => {
               setAccountInitialSection("menu");
-              setActiveOverlay("account");
+              openOverlay("account");
             }}
-            onOpenCart={() => setActiveOverlay("cart")}
+            onOpenCart={() => openOverlay("cart")}
             onInspectProduct={(prod, cardSlotId) => {
-              setInspectedCardSlotId(cardSlotId);
-              setInspectedProduct(prod);
+              handleOpenQuickView(prod, cardSlotId);
             }}
             onOpenProductPage={handleOpenProductPage}
             onCloseProductPage={handleCloseProductPage}
@@ -1485,7 +1651,7 @@ export default function App() {
                 swatchHex,
                 previewUrl
               );
-              setActiveOverlay("checkout");
+              openOverlay("checkout");
             }}
             onToggleWishlist={handleToggleProductWishlist}
           />
@@ -1523,12 +1689,8 @@ export default function App() {
           cart={cart}
           wishlistIds={wishlistIds}
           thumbnails={thumbnails}
-          onCloseOverlay={() => setActiveOverlay(null)}
-          onCloseLookbook={() => {
-            setLookbookOpen(false);
-            setActiveCameraPreset("hero");
-            hoodieStageRef.current?.setCameraPreset("hero");
-          }}
+          onCloseOverlay={closeOverlay}
+          onCloseLookbook={handleCloseLookbook}
           onSelectCameraPreset={handleSelectCameraPreset}
           onUpdateCustomization={setCustomization}
           onSelectHeroProduct={(idx) => handleSelectProduct(idx)}
@@ -1538,7 +1700,7 @@ export default function App() {
           }}
           onUpdateCartQty={handleUpdateCartQty}
           onRemoveCartItem={handleRemoveCartItem}
-          onProceedToCheckout={() => setActiveOverlay("checkout")}
+          onProceedToCheckout={() => openOverlay("checkout")}
         />
 
         {/* Login Modal (logged out) & Multi-Option Account Drawer (logged in) */}
@@ -1549,7 +1711,7 @@ export default function App() {
           orders={orders}
           wishlistIds={wishlistIds}
           cartCount={cartCount}
-          onClose={() => setActiveOverlay(null)}
+          onClose={closeOverlay}
           onLoginSuccess={(nextUser) => {
             setLoggedInUser(nextUser);
             try {
@@ -1588,7 +1750,7 @@ export default function App() {
             setSocialToast("Signed out of your account");
             window.setTimeout(() => setSocialToast(null), 2400);
           }}
-          onOpenCart={() => setActiveOverlay("cart")}
+          onOpenCart={() => openOverlay("cart")}
           onSelectHeroProduct={(idx) => handleSelectProduct(idx)}
           onSelectColorway={handleSelectColorway}
           onSelectCatalogProduct={(prod) => {
@@ -1605,7 +1767,7 @@ export default function App() {
         isWishlisted={
           inspectedProduct ? wishlistIds.includes(inspectedProduct.id) : false
         }
-        onClose={() => setInspectedProduct(null)}
+        onClose={handleCloseQuickView}
         onToggleWishlist={handleToggleProductWishlist}
         onAddToCart={handleAddCatalogProductToCart}
       />
@@ -1616,12 +1778,16 @@ export default function App() {
         cart={cart}
         thumbnails={thumbnails}
         user={loggedInUser}
-        onClose={() => setActiveOverlay(null)}
-        onBackToCart={() => setActiveOverlay("cart")}
+        onClose={closeOverlay}
+        onBackToCart={() =>
+          navigate((prev) => ({ ...prev, overlay: "cart" }), { replace: true })
+        }
         onCompleteOrder={handleCompleteCheckoutOrder}
         onViewOrders={() => {
           setAccountInitialSection("orders");
-          setActiveOverlay("account");
+          navigate((prev) => ({ ...prev, overlay: "account" }), {
+            replace: true,
+          });
         }}
       />
 
